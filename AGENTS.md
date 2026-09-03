@@ -77,6 +77,17 @@ and translated by `_ConsoleKeyDecoder`, which needs legacy key reporting
 (`_RAW_CONSOLE_INPUT_CLEAR` explains why `ENABLE_VIRTUAL_TERMINAL_INPUT` is
 cleared).
 
+## State-reporting integrations (herdr, dash)
+
+`core/herdr.py` and `core/dash.py` share the same shape: a config gate, a
+data-driven map of vendored files to inject into the agent config dir, and
+per-agent registration (claude `settings.json`, codex `notify`). Both copy
+through `core/hooksync.py`, and both must soft-fail — a broken integration
+never blocks a run. The dash client scripts are vendored from the
+vibepod-dash repo; see `src/vibepod/resources/dash/README.md` before editing
+them. Codex only supports one `notify` program, so whichever integration
+registers first keeps it.
+
 ## Tests
 
 Runner is `pytest` (`python -m pytest`); CI also validates default images with
