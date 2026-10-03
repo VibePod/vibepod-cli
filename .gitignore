@@ -30,3 +30,10 @@ htmlcov/
 
 # pixi environments (pixi.toml)
 .pixi/
+
+# Snapcraft local build artifacts
+*.snap
+/parts/
+/stage/
+/prime/
+/.snapcraft/
