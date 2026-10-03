@@ -65,6 +65,7 @@ nav:
       - Recipes: overlays/recipes.md
   - Board automation: board.md
   - Herdr integration: herdr.md
+  - microsandbox runtime: microsandbox.md
   - Editor integration (ACP): acp.md
   - Configuration: configuration.md
   - LLM Integration: llm.md

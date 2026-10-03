@@ -77,6 +77,14 @@ and translated by `_ConsoleKeyDecoder`, which needs legacy key reporting
 (`_RAW_CONSOLE_INPUT_CLEAR` explains why `ENABLE_VIRTUAL_TERMINAL_INPUT` is
 cleared).
 
+## Runtimes
+
+`vp run` has two runtimes (`runtime` config / `VP_RUNTIME` / `--runtime`):
+Docker (default, `core/docker.py`) and microsandbox microVMs driven through the
+`msb` CLI (`core/microsandbox.py`, `run.py::_run_microsandbox`, `docs/microsandbox.md`).
+A new Docker-only launch feature must be rejected or skipped explicitly on the
+microsandbox path (see `_check_microsandbox_launch`); `vp task` is Docker-only.
+
 ## Tests
 
 Runner is `pytest` (`python -m pytest`); CI also validates default images with
