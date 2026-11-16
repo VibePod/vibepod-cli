@@ -33,9 +33,13 @@ INSTALL_HINT = (
     "or set microsandbox.binary to the msb path."
 )
 
-# msb sizes: a number with an optional K/M/G/T suffix (512M, 2G); bare
-# numbers are MiB, as in the SDKs.
-_MEMORY_RE = re.compile(r"[1-9][0-9]*(\.[0-9]+)?[KMGT]?(i?B)?", re.IGNORECASE)
+# Mirrors msb's parse_size_mib: an integer with an M/m suffix, an integer or
+# decimal with a G/g suffix, or a bare integer (MiB). msb rejects K and T
+# suffixes, byte units (MB, GiB) and decimal MiB with "invalid size".
+_MEMORY_RE = re.compile(r"(?P<mib>[0-9]+)[Mm]?|(?P<gib>[0-9]+(?:\.[0-9]+)?)[Gg]")
+# msb parses sizes into a u32 MiB count and --cpus into a u8.
+_MAX_MEMORY_MIB = 2**32 - 1
+_MAX_CPUS = 255
 _DOCKER_ONLY_MODE_OPTIONS = frozenset({"z", "Z"})
 
 
@@ -68,19 +72,38 @@ def resolve_runtime(config: dict[str, Any], override: str | None = None) -> str:
 
 
 def normalize_memory(value: Any, *, source: str = "microsandbox.memory") -> str | None:
-    """Validate a memory size; bare integers mean MiB."""
+    """Validate a memory size in the syntax `msb run --memory` accepts.
+
+    That is ``<int>M``, ``<int or decimal>G`` (suffixes in either case) or a
+    bare integer meaning MiB. The value must come to at least 1 MiB.
+    """
     if value is None or value == "":
         return None
     if isinstance(value, bool):
         raise ValueError(f"Invalid {source} value {value!r}: expected a size such as '2G'.")
     if isinstance(value, int):
-        if value <= 0:
-            raise ValueError(f"Invalid {source} value {value}: must be positive.")
+        if not 0 < value <= _MAX_MEMORY_MIB:
+            raise ValueError(
+                f"Invalid {source} value {value}: expected 1 to {_MAX_MEMORY_MIB} MiB.",
+            )
         return f"{value}M"
     text = str(value).strip()
-    if not _MEMORY_RE.fullmatch(text):
+    match = _MEMORY_RE.fullmatch(text)
+    if match is None:
         raise ValueError(
-            f"Invalid {source} value '{value}': expected a size such as '512M' or '2G'.",
+            f"Invalid {source} value '{value}': expected an integer with an M suffix, "
+            "an integer or decimal with a G suffix, or a bare integer in MiB "
+            "(e.g. '512M', '2G', '1.5G', '4096').",
+        )
+    if match["mib"] is not None:
+        mib = int(match["mib"])
+    else:
+        # msb truncates a G value to whole MiB, so 0.0001G would ask for 0 MiB;
+        # min() keeps an overflowing (infinite) float out of int().
+        mib = int(min(float(match["gib"]) * 1024, _MAX_MEMORY_MIB + 1))
+    if not 0 < mib <= _MAX_MEMORY_MIB:
+        raise ValueError(
+            f"Invalid {source} value '{value}': expected 1 to {_MAX_MEMORY_MIB} MiB.",
         )
     return text
 
@@ -97,8 +120,10 @@ def normalize_cpus(value: Any, *, source: str = "microsandbox.cpus") -> int | No
         raise ValueError(
             f"Invalid {source} value '{value}': expected a positive integer.",
         ) from exc
-    if cpus <= 0:
-        raise ValueError(f"Invalid {source} value '{value}': expected a positive integer.")
+    if not 0 < cpus <= _MAX_CPUS:
+        raise ValueError(
+            f"Invalid {source} value '{value}': expected an integer from 1 to {_MAX_CPUS}.",
+        )
     return cpus
 
 
@@ -205,14 +230,18 @@ def ensure_available(settings: MicrosandboxSettings) -> str:
 
 
 def port_args(ports: dict[str, Any] | None) -> list[str]:
-    """Convert docker-py port bindings into ``msb -p`` arguments."""
+    """Convert docker-py port bindings into ``msb -p`` arguments.
+
+    msb takes ``[BIND:]HOST:GUEST[/udp]`` with IPv6 bind addresses in brackets.
+    """
     args: list[str] = []
     for internal, binds in (ports or {}).items():
         container_port, _, proto = str(internal).partition("/")
-        if proto and proto != "tcp":
+        if proto not in ("", "tcp", "udp"):
             raise MicrosandboxError(
-                f"Port {internal}: the microsandbox runtime publishes TCP ports only.",
+                f"Port {internal}: the microsandbox runtime publishes TCP and UDP ports only.",
             )
+        suffix = "/udp" if proto == "udp" else ""
         for bind in binds if isinstance(binds, list) else [binds]:
             if isinstance(bind, tuple):
                 host_ip, host_port = (bind + (None,))[:2]
@@ -223,8 +252,13 @@ def port_args(ports: dict[str, Any] | None) -> list[str]:
                     f"Port {container_port}: the microsandbox runtime needs an explicit "
                     "host port (ephemeral ports are not supported).",
                 )
-            prefix = f"{host_ip}:" if host_ip else ""
-            args.extend(["-p", f"{prefix}{host_port}:{container_port}"])
+            if not host_ip:
+                prefix = ""
+            elif ":" in str(host_ip):
+                prefix = f"[{host_ip}]:"
+            else:
+                prefix = f"{host_ip}:"
+            args.extend(["-p", f"{prefix}{host_port}:{container_port}{suffix}"])
     return args
 
 

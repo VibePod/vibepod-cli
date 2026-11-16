@@ -221,7 +221,7 @@ agents:
 microsandbox:
   binary: msb # msb CLI name on PATH, or a path
   cpus: null # vCPUs per microVM (null: msb default)
-  memory: null # memory per microVM, e.g. 4G (null: msb default)
+  memory: null # memory per microVM: 512M, 4G, 1.5G or bare MiB (null: msb default)
   args: [] # extra `msb run` flags
 
 # Connect agents to a local or remote LLM server (Ollama, vLLM, etc.)

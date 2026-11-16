@@ -159,6 +159,59 @@ def test_load_settings_rejects_invalid(section, message) -> None:
         msb.load_settings({"microsandbox": section})
 
 
+# Sizes msb's parse_size_mib rejects with "invalid size (expected e.g. 512M, 1G)",
+# plus sizes it parses to 0 MiB or past its u32 MiB limit.
+MSB_INVALID_SIZES = [
+    "512K",
+    "1T",
+    "2GB",
+    "2GiB",
+    "1.5M",
+    "512MB",
+    "1.5",
+    "G",
+    "0",
+    "0M",
+    "0G",
+    "0.0001G",
+    "4294967296",
+    "4194304G",
+    "1" * 400 + "G",
+]
+MSB_VALID_SIZES = ["512M", "512m", "2G", "2g", "1.5G", "4096", "4294967295"]
+
+
+@pytest.mark.parametrize("value", MSB_VALID_SIZES)
+def test_normalize_memory_accepts_msb_sizes(value) -> None:
+    assert msb.normalize_memory(value) == value
+    assert msb.load_settings({"microsandbox": {"memory": value}}).memory == value
+
+
+@pytest.mark.parametrize("value", MSB_INVALID_SIZES)
+def test_normalize_memory_rejects_sizes_msb_rejects(value) -> None:
+    with pytest.raises(ValueError, match="microsandbox.memory"):
+        msb.normalize_memory(value)
+    with pytest.raises(ValueError, match="microsandbox.memory"):
+        msb.load_settings({"microsandbox": {"memory": value}})
+
+
+@pytest.mark.parametrize(("value", "expected"), [(1, "1M"), (4096, "4096M")])
+def test_normalize_memory_reads_yaml_integers_as_mib(value, expected) -> None:
+    assert msb.normalize_memory(value) == expected
+
+
+@pytest.mark.parametrize("value", [0, 2**32])
+def test_normalize_memory_rejects_out_of_range_integers(value) -> None:
+    with pytest.raises(ValueError, match="1 to 4294967295 MiB"):
+        msb.normalize_memory(value)
+
+
+def test_normalize_cpus_matches_msb_u8_limit() -> None:
+    assert msb.normalize_cpus(255) == 255
+    with pytest.raises(ValueError, match="1 to 255"):
+        msb.normalize_cpus(256)
+
+
 # --- host diagnostics -------------------------------------------------------
 
 
@@ -205,7 +258,14 @@ def test_ensure_available_reports_host_problem(monkeypatch, fake_msb) -> None:
 
 
 def test_port_args_maps_docker_bindings() -> None:
-    bindings = {"3081/tcp": [("127.0.0.1", "3080")], "8000": ["8000"], "1456/tcp": 1455}
+    bindings = {
+        "3081/tcp": [("127.0.0.1", "3080")],
+        "8000": ["8000"],
+        "1456/tcp": 1455,
+        "6000/udp": ["6001"],
+        "53/udp": [("0.0.0.0", "5353")],
+        "9000": [("::1", "9001")],
+    }
     assert msb.port_args(bindings) == [
         "-p",
         "127.0.0.1:3080:3081",
@@ -213,13 +273,33 @@ def test_port_args_maps_docker_bindings() -> None:
         "8000:8000",
         "-p",
         "1455:1456",
+        "-p",
+        "6001:6000/udp",
+        "-p",
+        "0.0.0.0:5353:53/udp",
+        "-p",
+        "[::1]:9001:9000",
+    ]
+
+
+def test_port_args_accepts_parsed_publish_entries() -> None:
+    from vibepod.core.launch import publish_port_bindings
+
+    bindings = publish_port_bindings(
+        ["8080:80/udp", "[::1]:3000:3000", "127.0.0.1:4000:4000/tcp"],
+        source="--publish",
+    )
+    assert _pairs(msb.port_args(bindings), "-p") == [
+        "8080:80/udp",
+        "[::1]:3000:3000",
+        "127.0.0.1:4000:4000",
     ]
 
 
 @pytest.mark.parametrize(
     ("bindings", "message"),
     [
-        ({"6000/udp": ["6000"]}, "TCP ports only"),
+        ({"6000/sctp": ["6000"]}, "TCP and UDP ports only"),
         ({"80": ["0"]}, "explicit host port"),
         ({"90": [("127.0.0.1", None)]}, "explicit host port"),
     ],
@@ -346,6 +426,57 @@ def test_run_launches_msb_with_workspace_env_and_args(fake_msb, project: Path) -
     # The secret-bearing config file is gone once msb returns.
     conf_path = Path(argv[argv.index("--runtime-conf") + 1])
     assert not conf_path.exists()
+
+
+def test_run_publishes_udp_ports(fake_msb, project: Path) -> None:
+    _write_project_config(project, {"runtime": "microsandbox", "auto_pull": False})
+    result = runner.invoke(app, ["run", "claude", "-p", "6001:6000/udp", "-p", "8080:80"])
+    assert result.exit_code == 0, result.output
+    assert _pairs(fake_msb["calls"]()[0]["argv"], "-p") == ["6001:6000/udp", "8080:80"]
+
+
+def test_run_workspace_system_path_mounts_host_path(fake_msb, project: Path) -> None:
+    _write_project_config(project, {"runtime": "microsandbox", "auto_pull": False})
+    result = runner.invoke(app, ["run", "claude", "--workspace-system-path"])
+    assert result.exit_code == 0, result.output
+    mounts = _pairs(fake_msb["calls"]()[0]["argv"], "-v")
+    assert f"{project}:/workspace" in mounts
+    assert f"{project}:{project}" in mounts
+
+
+def test_run_workspace_system_path_rejects_colliding_volume(fake_msb, project: Path) -> None:
+    _write_project_config(project, {"runtime": "microsandbox", "auto_pull": False})
+    other = project.parent / "other"
+    other.mkdir()
+    result = runner.invoke(
+        app,
+        ["run", "claude", "--workspace-system-path", "-v", f"{other}:{project}"],
+    )
+    assert result.exit_code == 2
+    assert "already mounted by VibePod" in " ".join(result.output.replace("│", " ").split())
+    assert fake_msb["calls"]() == []
+
+
+def test_run_skips_skills_inside_the_workspace(monkeypatch, fake_msb, project: Path) -> None:
+    skill = project.parent / "skill"
+    skill.mkdir()
+    monkeypatch.setattr(
+        run.skills_engine,
+        "installed_skills",
+        lambda _workspace: {"demo": types.SimpleNamespace(path=skill)},
+    )
+    _write_project_config(
+        project,
+        {
+            "runtime": "microsandbox",
+            "auto_pull": False,
+            "agents": {"junie": {"env": {"JUNIE_HOME": "/workspace/.junie"}}},
+        },
+    )
+    result = runner.invoke(app, ["run", "junie"])
+    assert result.exit_code == 0, result.output
+    assert "Installed skills are not mounted" in result.output
+    assert not any(str(skill) in mount for mount in _pairs(fake_msb["calls"]()[0]["argv"], "-v"))
 
 
 def test_run_runtime_flag_overrides_config(fake_msb, project: Path) -> None:
@@ -550,6 +681,27 @@ def test_config_init_rejects_invalid_runtime_options(project: Path, args, messag
     assert not (project / ".vibepod" / "config.yaml").exists()
 
 
+@pytest.mark.parametrize("value", MSB_INVALID_SIZES)
+def test_config_init_rejects_sizes_msb_rejects(project: Path, value) -> None:
+    result = runner.invoke(
+        app,
+        ["config", "init", "--runtime", "microsandbox", "--msb-memory", value],
+    )
+    assert result.exit_code == 1
+    assert "--msb-memory" in result.output
+    assert not (project / ".vibepod" / "config.yaml").exists()
+
+
+@pytest.mark.parametrize("value", MSB_VALID_SIZES)
+def test_config_init_accepts_msb_sizes(fake_msb, project: Path, value) -> None:
+    result = runner.invoke(
+        app,
+        ["config", "init", "--runtime", "microsandbox", "--msb-memory", value],
+    )
+    assert result.exit_code == 0, result.output
+    assert _project_config(project)["microsandbox"] == {"memory": value}
+
+
 def test_config_init_docker_runtime(project: Path) -> None:
     result = runner.invoke(app, ["config", "init", "--runtime", "docker"])
     assert result.exit_code == 0, result.output
@@ -604,3 +756,11 @@ def test_doctor_fails_without_kvm_or_binary(monkeypatch, project: Path, tmp_path
     assert result.exit_code == 1
     assert "/dev/kvm is missing" in result.output
     assert "2 problem(s) found" in result.output
+
+
+@pytest.mark.parametrize("value", ["512K", "2GiB", "1.5M"])
+def test_doctor_rejects_sizes_msb_rejects(fake_msb, project: Path, value) -> None:
+    _write_project_config(project, {"runtime": "microsandbox", "microsandbox": {"memory": value}})
+    result = runner.invoke(app, ["doctor", "microsandbox"])
+    assert result.exit_code == 1
+    assert "microsandbox.memory" in result.output

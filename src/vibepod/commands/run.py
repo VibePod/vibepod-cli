@@ -469,6 +469,29 @@ def _skills_mounts_for_agent(
     return mounts
 
 
+def _skill_mounts_outside_workspace(
+    agent: str,
+    workspace: Path,
+    env: Mapping[str, str],
+    workspace_targets: list[str],
+) -> list[tuple[str, str, str]]:
+    """Skill mounts for *agent*, or none when its skills dir is in the workspace.
+
+    Junie's skills path follows JUNIE_HOME, which can point into the workspace;
+    mounts nested there would leave their mount points in the host project.
+    """
+    skill_mounts = _skills_mounts_for_agent(agent, workspace, env)
+    if any(
+        target.startswith(f"{base}/") for _, target, _ in skill_mounts for base in workspace_targets
+    ):
+        warning(
+            f"Installed skills are not mounted: the {agent} skills directory is inside "
+            "the workspace. Set JUNIE_HOME outside the workspace to use them.",
+        )
+        return []
+    return skill_mounts
+
+
 def _web_ui_url(container_port: int | None, ports: dict[str, Any] | None) -> str | None:
     """Host URL for a published Web UI port.
 
@@ -1032,6 +1055,7 @@ def run(
             env=merged_env,
             ports=agent_ports,
             custom_volumes=custom_volumes,
+            system_workspace_mounts=system_workspace_mounts,
             init_commands=init_commands,
             command_extra=llm_command_extra,
             passthrough_args=passthrough_args,
@@ -1201,23 +1225,18 @@ def run(
     for host_path, _, _ in extra_volumes:
         Path(host_path).mkdir(parents=True, exist_ok=True)
 
-    skill_mounts = _skills_mounts_for_agent(selected_agent, workspace_path, merged_env)
-    # Junie's skills path follows JUNIE_HOME, which can point into the workspace;
-    # mounts nested there would leave their mount points in the host project.
-    workspace_targets = [
-        "/workspace",
-        *(p for p in (acp_workspace_mount, acp_workspace_alias) if p),
-        *system_workspace_mounts,
-    ]
-    if any(
-        target.startswith(f"{base}/") for _, target, _ in skill_mounts for base in workspace_targets
-    ):
-        warning(
-            f"Installed skills are not mounted: the {selected_agent} skills directory is inside "
-            "the workspace. Set JUNIE_HOME outside the workspace to use them.",
-        )
-    else:
-        extra_volumes.extend(skill_mounts)
+    extra_volumes.extend(
+        _skill_mounts_outside_workspace(
+            selected_agent,
+            workspace_path,
+            merged_env,
+            [
+                "/workspace",
+                *(p for p in (acp_workspace_mount, acp_workspace_alias) if p),
+                *system_workspace_mounts,
+            ],
+        ),
+    )
     if acp_workspace_alias is not None:
         extra_volumes.append((str(workspace_path), acp_workspace_alias, bind_mode(workspace_path)))
     extra_volumes.extend(
@@ -1586,6 +1605,7 @@ def _run_microsandbox(
     env: dict[str, str],
     ports: dict[str, Any] | None,
     custom_volumes: list[tuple[str, str, str]],
+    system_workspace_mounts: list[str],
     init_commands: list[str],
     command_extra: list[str],
     passthrough_args: list[str],
@@ -1670,7 +1690,16 @@ def _run_microsandbox(
     extra_volumes = _agent_extra_volumes(agent, config_dir)
     for host_path, _, _ in extra_volumes:
         Path(host_path).mkdir(parents=True, exist_ok=True)
-    extra_volumes.extend(_skills_mounts_for_agent(agent, workspace_path))
+    extra_volumes.extend(
+        _skill_mounts_outside_workspace(
+            agent,
+            workspace_path,
+            env,
+            ["/workspace", *system_workspace_mounts],
+        ),
+    )
+    # --workspace-system-path: the workspace again at its host path(s).
+    extra_volumes.extend((str(workspace_path), target, "rw") for target in system_workspace_mounts)
     if provider_names and agent in _PROVIDER_WRAPPED_AGENTS:
         wrapped, wrapper_env = _wrap_provider_command(agent, list(command or []))
         command = wrapped

@@ -58,12 +58,12 @@ the vCPUs and memory of each microVM, then writes `.vibepod/config.yaml`.
 vp config init --runtime microsandbox --msb-cpus 2 --msb-memory 4G
 ```
 
-| Option         | Meaning                                         |
-| -------------- | ----------------------------------------------- |
-| `--runtime`    | `docker` or `microsandbox`                      |
-| `--msb-binary` | Name or path of the `msb` CLI (default: `msb`)  |
-| `--msb-cpus`   | vCPUs per microVM (positive integer)            |
-| `--msb-memory` | Memory per microVM, e.g. `512M`, `4G`           |
+| Option         | Meaning                                                |
+| -------------- | ------------------------------------------------------ |
+| `--runtime`    | `docker` or `microsandbox`                             |
+| `--msb-binary` | Name or path of the `msb` CLI (default: `msb`)         |
+| `--msb-cpus`   | vCPUs per microVM (integer from 1 to 255)              |
+| `--msb-memory` | Memory per microVM: `512M`, `2G`, `1.5G` or bare MiB   |
 
 When `.vibepod/config.yaml` already exists, the runtime settings are merged
 into it; nothing else in the file changes. `vp config init <agent> --runtime
@@ -90,12 +90,16 @@ runtime: microsandbox   # docker (default) | microsandbox
 microsandbox:
   binary: msb           # name on PATH or a path to the msb CLI
   cpus: 2               # vCPUs per microVM (default: msb's default)
-  memory: 4G            # memory per microVM; a bare number means MiB
+  memory: 4G            # integer M, integer or decimal G, or bare MiB
   args: []              # extra `msb run` flags, e.g. ["--net", "public"]
 ```
 
 Unknown keys and invalid values are rejected with the offending key named,
-both by `vp run` and `vp doctor microsandbox`.
+both by `vp run` and `vp doctor microsandbox`. `memory` accepts exactly what
+`msb run --memory` does: an integer with an `M` suffix (`512M`), an integer
+or decimal with a `G` suffix (`2G`, `1.5G`), or a bare integer in MiB
+(`4096`); suffixes may be lower case. `K`/`T` suffixes and byte units such as
+`2GB` or `2GiB` are rejected before `msb` runs.
 
 ## How a run maps onto msb
 
@@ -116,10 +120,12 @@ msb run --runtime-conf <private file> \
   read them from the process list.
 - `agents.<agent>.volumes`, `-v/--volume`, `agents.<agent>.ports` and
   `-p/--publish` keep their Docker syntax. Host directories become `-v`,
-  host files `--mount-file`, named volumes `--mount-named`. Only TCP ports
-  with an explicit host port can be published.
-- `--ikwid`, `--provider`, `--profile`, `--pull`, LLM settings and
-  passthrough arguments work as with Docker.
+  host files `--mount-file`, named volumes `--mount-named`. TCP and UDP ports
+  (`8080:80`, `5353:53/udp`) with an explicit host port can be published.
+  msb publishes a port without a bind address on `127.0.0.1` only, where
+  Docker listens on every interface; write `0.0.0.0:8080:80` to match Docker.
+- `--ikwid`, `--provider`, `--profile`, `--pull`, `--workspace-system-path`,
+  LLM settings and passthrough arguments work as with Docker.
 - Interactive runs are ephemeral: msb removes the sandbox on exit. With
   `--name` (or `auto_remove: false`) the sandbox is named; a named sandbox is
   removed after exit when `auto_remove` is on.
@@ -154,6 +160,7 @@ server on the host, see microsandbox's
 | `/dev/kvm is not accessible`                   | Add your user to the `kvm` group and log in again          |
 | `microsandbox on macOS requires Apple Silicon` | Use the Docker runtime on Intel Macs                       |
 | `Invalid runtime value '…'`                    | Use `docker` or `microsandbox`                             |
+| `Invalid microsandbox.memory value '…'`        | Use `512M`, `2G`, `1.5G` or a bare MiB count               |
 
 `vp run` exits with code 3 when the runtime is unavailable, as it does when
 Docker is not running.
