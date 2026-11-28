@@ -855,6 +855,28 @@ def _normalize_command(value: Any) -> list[str]:
     return [str(value)]
 
 
+# Bridge driver options that, set to "isolated" on an internal network, leave the
+# bridge without an address on the host (Docker Engine 28.0+). Without them the
+# gateway address keeps services listening on the host reachable from the network.
+_GATEWAY_MODE_OPTIONS = (
+    "com.docker.network.bridge.gateway_mode_ipv4",
+    "com.docker.network.bridge.gateway_mode_ipv6",
+)
+
+
+def _network_internal(network: Any) -> bool:
+    """Whether an inspected network is internal (containers get no route out)."""
+    attrs = getattr(network, "attrs", None)
+    return isinstance(attrs, dict) and attrs.get("Internal") is True
+
+
+def _network_gateway_isolated(network: Any) -> bool:
+    """Whether an inspected network's bridge has no address on the host."""
+    attrs = getattr(network, "attrs", None)
+    options = attrs.get("Options") if isinstance(attrs, dict) else None
+    return isinstance(options, dict) and options.get(_GATEWAY_MODE_OPTIONS[0]) == "isolated"
+
+
 def _version_is_podman(version: Any) -> bool:
     """Return True when Docker-compatible API version metadata belongs to Podman."""
     if not isinstance(version, dict):
@@ -1265,12 +1287,120 @@ class DockerManager:
             networks.update(attached.keys())
         return sorted(networks)
 
+    def ensure_internal_network(self, name: str, isolate_gateway: bool = False) -> bool:
+        """Ensure *name* exists as an internal network: no route out for its containers.
+
+        With *isolate_gateway* a new network is also cut off from the host
+        (gateway mode ``isolated``); an engine that rejects that gets a plain
+        internal network. Returns whether the network is isolated from the
+        host, so the caller can tell the user when it is not.
+
+        An existing network of that name is only accepted when it is internal;
+        silently reusing a routed one would hand strict agents a way out.
+        """
+        network = self._find_network(name)
+        if network is None:
+            network = self._create_internal_network(name, isolate_gateway)
+        # Also covers a network that a concurrent launch created meanwhile.
+        if not _network_internal(network):
+            raise DockerClientError(
+                f"Network {name} exists but is not internal. Remove it "
+                f"(`docker network rm {name}`) so VibePod can recreate it.",
+            )
+        return _network_gateway_isolated(network)
+
+    def _find_network(self, name: str) -> Any | None:
+        try:
+            return self.client.networks.get(name)
+        except NotFound:
+            return None
+        except APIError as exc:
+            raise DockerClientError(f"Failed to inspect network {name}: {exc}") from exc
+
+    def _create_internal_network(self, name: str, isolate_gateway: bool) -> Any:
+        """Create the internal network, as isolated from the host as the engine allows."""
+        attempts: list[dict[str, str]] = []
+        if isolate_gateway:
+            # Both address families first; an engine may refuse the IPv6 option
+            # on a network without IPv6, where the IPv4 one is all there is to cut.
+            attempts.append(dict.fromkeys(_GATEWAY_MODE_OPTIONS, "isolated"))
+            attempts.append({_GATEWAY_MODE_OPTIONS[0]: "isolated"})
+        # A plain internal network still has no route out.
+        attempts.append({})
+        error: Exception | None = None
+        for options in attempts:
+            kwargs: dict[str, Any] = {"options": options} if options else {}
+            try:
+                return self.client.networks.create(
+                    name,
+                    internal=True,
+                    labels={CONTAINER_LABEL_MANAGED: "true"},
+                    **kwargs,
+                )
+            except APIError as exc:
+                error = exc
+                # Two launches can race to create it; the loser uses the winner's.
+                existing = self._find_network(name)
+                if existing is not None:
+                    return existing
+        raise DockerClientError(f"Failed to create internal network {name}: {error}")
+
+    def network_is_internal(self, name: str) -> bool | None:
+        """True/False for an existing network, None when there is no such network."""
+        network = self._find_network(name)
+        return None if network is None else _network_internal(network)
+
     def connect_network(self, container: Any, network_name: str) -> None:
         try:
             network = self.client.networks.get(network_name)
             network.connect(container)
         except APIError as exc:
             raise DockerClientError(f"Failed to connect to network {network_name}: {exc}") from exc
+
+    def ensure_connected(
+        self,
+        container: Any,
+        network_name: str,
+        aliases: list[str] | None = None,
+    ) -> bool:
+        """Attach *container* to *network_name* unless it already is; True if attached now.
+
+        Membership comes from a fresh inspect: the proxy outlives many launches,
+        so a cached view would re-attach (an engine error) or skip a needed attach.
+        """
+
+        def attached() -> bool:
+            container.reload()
+            settings = (container.attrs or {}).get("NetworkSettings") or {}
+            return network_name in (settings.get("Networks") or {})
+
+        try:
+            if attached():
+                return False
+            network = self.client.networks.get(network_name)
+            if aliases:
+                network.connect(container, aliases=aliases)
+            else:
+                network.connect(container)
+        except (APIError, NotFound) as exc:
+            # Two launches can race to attach the shared proxy; the loser's
+            # error is harmless once the container is on the network.
+            try:
+                if attached():
+                    return False
+            except (APIError, NotFound):
+                pass
+            raise DockerClientError(f"Failed to connect to network {network_name}: {exc}") from exc
+        return True
+
+    def engine_version(self) -> str | None:
+        """The engine's version string, or None when it cannot be read."""
+        try:
+            version = self.client.version()
+        except (APIError, DockerException, AttributeError):
+            return None
+        value = version.get("Version") if isinstance(version, dict) else None
+        return value if isinstance(value, str) and value else None
 
     def get_container(self, name_or_id: str) -> Any:
         try:
