@@ -125,7 +125,8 @@ def test_list_running_json_preserves_multiple_instances(monkeypatch) -> None:
     assert rows[1]["provider"] == "-"
     assert rows[1]["proxy_mode"] == "-"
     assert all(
-        set(row) == {"agent", "container", "profile", "provider", "proxy_mode", "context"}
+        set(row)
+        == {"agent", "container", "profile", "provider", "proxy_mode", "network", "context"}
         for row in rows
     )
 

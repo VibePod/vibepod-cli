@@ -518,6 +518,169 @@ def get_container_ip(container: Any, network: str) -> str | None:
         return None
 
 
+# --- Strict network mode ---------------------------------------------------
+#
+# Agents join an *internal* network (no gateway, so no route out) and the proxy
+# joins that network in addition to the regular one. The proxy is then the only
+# way out, instead of a path the container is merely asked to take.
+
+STRICT_NETWORK_SUFFIX = "-internal"
+STRICT_NETWORK_LABEL = "vibepod.strict-network"
+# Agents reach the proxy by this name; the alias pins it on the internal network.
+PROXY_NETWORK_ALIAS = "vibepod-proxy"
+
+_ENGINE_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
+
+def strict_network_requested(config: dict[str, Any], flag: bool | None = None) -> bool:
+    """Whether a launch must be confined to the internal network.
+
+    An explicit flag wins over ``proxy.strict``. Anything but a boolean there
+    is an error: guessing the meaning of ``"false"`` would decide a security
+    setting by accident.
+    """
+    if flag is not None:
+        return flag
+    proxy_cfg = config.get("proxy", {})
+    value = proxy_cfg.get("strict", False) if isinstance(proxy_cfg, dict) else False
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"proxy.strict (VP_PROXY_STRICT) must be true or false, got {value!r}.",
+        )
+    return value
+
+
+def strict_network_name(network_name: str) -> str:
+    """Name of the internal network that pairs with the regular agent network."""
+    return f"{network_name}{STRICT_NETWORK_SUFFIX}"
+
+
+def check_strict_launch(*, proxy_enabled: bool, ports: dict[str, Any] | None) -> None:
+    """Reject launch settings that strict network mode cannot honor."""
+    if not proxy_enabled:
+        raise ValueError(
+            "Strict network mode needs the VibePod proxy, which is disabled "
+            "(proxy.enabled / VP_PROXY_ENABLED). Enable the proxy or turn strict mode off.",
+        )
+    if ports:
+        listed = ", ".join(sorted(str(key) for key in ports))
+        raise ValueError(
+            f"Strict network mode cannot publish ports ({listed}): an internal network has "
+            "no route to the host. Remove the port mapping, or start this container without "
+            "strict mode (--no-strict-network on `vp run`, or VP_PROXY_STRICT=false).",
+        )
+
+
+def engine_forwards_internal_dns(version: str | None) -> bool | None:
+    """Whether a Docker Engine release forwards DNS lookups from internal networks.
+
+    That forwarding is CVE-2024-29018: a container without a route out can
+    still leak data through lookups. Fixed in 23.0.11, 25.0.5 and 26.0.0.
+    Returns None when the version cannot be read.
+    """
+    match = _ENGINE_VERSION_RE.match(version) if isinstance(version, str) else None
+    if match is None:
+        return None
+    release = tuple(int(part) for part in match.groups())
+    if release >= (25, 0, 5):
+        return False
+    return not ((23, 0, 11) <= release < (24, 0, 0))
+
+
+def engine_isolates_internal_gateway(version: str | None) -> bool:
+    """Whether a Docker Engine release knows gateway mode ``isolated`` (28.0+).
+
+    A plain internal network keeps an address on the host for its bridge, so
+    services listening on the host stay reachable from it. ``isolated`` drops
+    that address.
+    """
+    match = _ENGINE_VERSION_RE.match(version) if isinstance(version, str) else None
+    return match is not None and int(match.group(1)) >= 28
+
+
+def _ensure_strict_network(manager: Any, internal: str) -> tuple[bool, bool]:
+    """Ensure the internal network; return (isolated from host, engine can isolate)."""
+    # Podman reports its own version numbers; the Docker ranges do not apply.
+    can_isolate = not manager.is_podman() and engine_isolates_internal_gateway(
+        manager.engine_version(),
+    )
+    isolated = manager.ensure_internal_network(internal, isolate_gateway=can_isolate)
+    return bool(isolated), can_isolate
+
+
+def prepare_strict_network(manager: Any, network_name: str, *, extra_network: str | None) -> str:
+    """Create the internal network for a strict launch and return its name.
+
+    An extra network is only accepted when it is internal too; a routed one
+    would give the container a way around the proxy.
+    """
+    internal = strict_network_name(network_name)
+    # Checked first, so a refused launch creates nothing.
+    if (
+        extra_network
+        and extra_network != internal
+        and manager.network_is_internal(extra_network) is not True
+    ):
+        raise ValueError(
+            f"Strict network mode cannot connect to network '{extra_network}': it is not an "
+            "internal network, so it would give the container a way around the proxy. "
+            "Use a network created with `docker network create --internal`.",
+        )
+    isolated, can_isolate = _ensure_strict_network(manager, internal)
+    if manager.is_podman():
+        return internal
+    version = manager.engine_version()
+    forwards_dns = engine_forwards_internal_dns(version)
+    if forwards_dns is None:
+        warning(
+            "Could not read the Docker Engine version, so it is unknown whether DNS lookups "
+            "from internal networks are forwarded (CVE-2024-29018, fixed in 23.0.11, 25.0.5 "
+            "and 26.0.0). Strict network mode still blocks direct connections.",
+        )
+    elif forwards_dns:
+        warning(
+            f"Docker Engine {version} may forward DNS lookups from internal networks "
+            "(CVE-2024-29018, fixed in 23.0.11, 25.0.5 and 26.0.0). Strict network mode "
+            "still blocks direct connections, but lookups can leak data; upgrade Docker.",
+        )
+    if not isolated and can_isolate:
+        warning(
+            f"Network {internal} has no gateway isolation, so services listening on the "
+            "Docker host stay reachable from strict containers. If it predates Docker "
+            f"Engine 28.0, remove it once no container uses it (`docker network rm {internal}`) "
+            "and VibePod recreates it isolated.",
+        )
+    elif not isolated:
+        warning(
+            "Isolating an internal network from the host needs Docker Engine 28.0 or newer "
+            f"(found {version or 'an unknown version'}): services listening on the Docker "
+            "host stay reachable from strict containers.",
+        )
+    return internal
+
+
+def _join_internal_network(manager: Any, proxy: Any, network: str, *, strict: bool) -> None:
+    """Attach the proxy to the internal network that pairs with *network*."""
+    internal = strict_network_name(network)
+    if strict:
+        _ensure_strict_network(manager, internal)
+        manager.ensure_connected(proxy, internal, aliases=[PROXY_NETWORK_ALIAS])
+        return
+    # An open launch can recreate the proxy while strict agents are running;
+    # without this they would lose their only way out. Never creates the network.
+    probe = getattr(manager, "network_is_internal", None)
+    if not callable(probe):
+        return
+    try:
+        if probe(internal) is True:
+            manager.ensure_connected(proxy, internal, aliases=[PROXY_NETWORK_ALIAS])
+    except DockerClientError as exc:
+        warning(
+            f"Could not reconnect the proxy to {internal}; containers in strict network "
+            f"mode stay offline until the next strict launch: {exc}",
+        )
+
+
 def provision_proxy(
     manager: Any,
     *,
@@ -527,6 +690,7 @@ def provision_proxy(
     network: str,
     auto_clean: bool,
     policy_schema: str = PROXY_POLICY_SCHEMA,
+    strict: bool = False,
 ) -> Any:
     """Bring up a schema-compatible proxy, refreshing a ``:latest`` image safely.
 
@@ -534,6 +698,9 @@ def provision_proxy(
     down, so an incompatible image never leaves the host with no proxy. Untagged
     images are swept only after the replacement is running (never before the old
     container is removed, or the in-use image cannot be reclaimed).
+
+    With *strict*, the proxy also joins the internal network that strict
+    agents are confined to.
     """
     if _is_latest_tag(image):
         if manager.pull_if_newer(image, auto_clean=False):
@@ -552,6 +719,7 @@ def provision_proxy(
         network=network,
         policy_schema=policy_schema,
     )
+    _join_internal_network(manager, container, network, strict=strict)
     if auto_clean:
         manager.clean_untagged_images()
     return container

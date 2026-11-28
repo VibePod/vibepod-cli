@@ -57,6 +57,9 @@ from vibepod.core.launch import (
     PROXY_CA_MOUNT_PATH as _PROXY_CA_MOUNT_PATH,
 )
 from vibepod.core.launch import (
+    STRICT_NETWORK_LABEL as _STRICT_NETWORK_LABEL,
+)
+from vibepod.core.launch import (
     agent_custom_volumes as _agent_custom_volumes,
 )
 from vibepod.core.launch import (
@@ -76,6 +79,9 @@ from vibepod.core.launch import (
 )
 from vibepod.core.launch import (
     check_custom_volume_targets as _check_custom_volume_targets,
+)
+from vibepod.core.launch import (
+    check_strict_launch as _check_strict_launch,
 )
 from vibepod.core.launch import (
     get_container_ip as _get_container_ip,
@@ -99,6 +105,9 @@ from vibepod.core.launch import (
     parse_volume_specs as _parse_volume_specs,
 )
 from vibepod.core.launch import (
+    prepare_strict_network as _prepare_strict_network,
+)
+from vibepod.core.launch import (
     prepare_x11_auth as _prepare_x11_auth,
 )
 from vibepod.core.launch import (
@@ -109,6 +118,9 @@ from vibepod.core.launch import (
 )
 from vibepod.core.launch import (
     read_claude_stored_token as _read_claude_stored_token,
+)
+from vibepod.core.launch import (
+    strict_network_requested as _strict_network_requested,
 )
 from vibepod.core.launch import (
     terminal_env_defaults as _terminal_env_defaults,
@@ -657,6 +669,15 @@ def run(
             help="Also mount the workspace at its absolute host path (/workspace stays mounted)",
         ),
     ] = False,
+    strict_network: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-network/--no-strict-network",
+            help="Confine the container to an internal network whose only way out is "
+            "the proxy (default: proxy.strict)",
+            show_default=False,
+        ),
+    ] = None,
     passthrough_args: list[str] | None = None,
     provider_names: list[str] | None = None,
 ) -> None:
@@ -887,6 +908,23 @@ def run(
             "(open the URL Codex prints in your host browser)",
         )
 
+    # Checked before Docker is touched, so a refused launch leaves nothing behind.
+    try:
+        strict = _strict_network_requested(config, strict_network)
+        if strict and codex_oauth_login:
+            raise ValueError(
+                "`codex login` publishes its OAuth callback port, which strict network "
+                "mode cannot do. Log in once with `vp run codex --no-strict-network login`.",
+            )
+        if strict:
+            _check_strict_launch(
+                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
+                ports=agent_ports,
+            )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
     if (
         selected_agent == "claude"
         and "CLAUDE_CODE_OAUTH_TOKEN" not in merged_env
@@ -944,12 +982,26 @@ def run(
 
     network_name = str(config.get("network", "vibepod-network"))
     manager.ensure_network(network_name)
-    extra_network = network or _maybe_select_network(
-        workspace_path,
-        manager,
-        network_name,
-        acp_channel=acp_channel,
-    )
+    # The network the agent itself joins; the proxy always keeps network_name.
+    agent_network = network_name
+    extra_network: str | None
+    if strict:
+        try:
+            agent_network = _prepare_strict_network(manager, network_name, extra_network=network)
+        except (DockerClientError, ValueError) as exc:
+            error(str(exc))
+            raise typer.Exit(1) from exc
+        # No compose-network prompt: it offers routed networks, which would
+        # give the container a way around the proxy.
+        extra_network = network
+        info(f"Strict network mode: joining internal network {agent_network}")
+    else:
+        extra_network = network or _maybe_select_network(
+            workspace_path,
+            manager,
+            network_name,
+            acp_channel=acp_channel,
+        )
 
     agent_auto_pull = agent_cfg.get("auto_pull")
     auto_pull_enabled = (
@@ -1156,6 +1208,7 @@ def run(
                 ca_dir=proxy_ca_dir or proxy_db_path.parent / "mitmproxy",
                 network=network_name,
                 auto_clean=bool(config.get("auto_clean", True)),
+                strict=strict,
             )
             proxy_policy_id = _materialize_launch_policy(
                 manager,
@@ -1195,6 +1248,8 @@ def run(
         launch_labels["vibepod.provider"] = ",".join(provider_names)
     if proxy_policy_id is not None:
         launch_labels["vibepod.proxy-policy"] = proxy_policy_id
+    if strict:
+        launch_labels[_STRICT_NETWORK_LABEL] = "true"
     auto_remove = bool(config.get("auto_remove", True))
     try:
         container = manager.run_agent(
@@ -1208,7 +1263,7 @@ def run(
             auto_remove=auto_remove,
             name=name,
             version=__version__,
-            network=network_name,
+            network=agent_network,
             ports=agent_ports,
             extra_volumes=extra_volumes,
             platform=spec.platform,
@@ -1249,14 +1304,15 @@ def run(
 
         Needs a running container: the IP is only known after start.
         """
-        if extra_network and extra_network != network_name:
+        if extra_network and extra_network != agent_network:
             try:
                 manager.connect_network(container, extra_network)
                 info(f"Connected to additional network: {extra_network}")
             except DockerClientError as exc:
                 warning(str(exc))
         if proxy_db_path is not None:
-            container_ip = _get_container_ip(container, network_name)
+            # The proxy sees the address on the network the agent reaches it over.
+            container_ip = _get_container_ip(container, agent_network)
             if container_ip:
                 mapping_path = proxy_db_path.parent / "containers.json"
                 mapping_updated = _update_container_mapping(

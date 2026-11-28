@@ -235,6 +235,7 @@ logging:
 
 proxy:
   enabled: true
+  strict: false # true: agents join an internal network, the proxy is the only way out
   image: vibepod/proxy:latest
   db_path: ~/.config/vibepod/proxy/proxy.db
   ca_dir: ~/.config/vibepod/proxy/mitmproxy
@@ -259,6 +260,7 @@ These variables override the corresponding config keys without editing any file:
 | `VP_SELINUX_RELABEL`   | `selinux_relabel`   | `VP_SELINUX_RELABEL=true`                |
 | `VP_DATASETTE_PORT`    | `logging.ui_port`   | `VP_DATASETTE_PORT=9001`                 |
 | `VP_PROXY_ENABLED`     | `proxy.enabled`     | `VP_PROXY_ENABLED=false`                 |
+| `VP_PROXY_STRICT`      | `proxy.strict`      | `VP_PROXY_STRICT=true`                   |
 | `VP_PROXY_FILTER_MODE` | `proxy.filter.mode` | `VP_PROXY_FILTER_MODE=allow`             |
 | `VP_LLM_ENABLED`       | `llm.enabled`       | `VP_LLM_ENABLED=true`                    |
 | `VP_LLM_BASE_URL`      | `llm.base_url`      | `VP_LLM_BASE_URL=http://localhost:11434` |
@@ -368,6 +370,8 @@ agents:
       - "6000:6000/udp" # UDP
       - "3000" # container port on a random host port
 ```
+
+Published ports are not available in [strict network mode](#strict-network-mode).
 
 !!! warning "Always quote port entries"
     YAML 1.1 parses unquoted `host:container` pairs as base-60 numbers:
@@ -573,3 +577,91 @@ error.
     override its proxy environment or attempt a direct connection unless a
     separate network-control layer prevents that. VibePod warns when explicit
     `HTTP_PROXY` or `HTTPS_PROXY` values bypass its identified proxy URL.
+    [Strict network mode](#strict-network-mode) is that layer.
+
+### Strict network mode
+
+By default the proxy is a path the container is asked to take: `HTTP_PROXY`
+points at it, but `curl --noproxy '*' https://example.com` or any tool that
+ignores proxy variables still connects directly. Strict network mode removes
+the direct route, so the allow/deny filter and the request log cover
+everything that leaves the container.
+
+```yaml
+proxy:
+  strict: true
+```
+
+Or for one launch:
+
+```bash
+vp run claude --strict-network
+VP_PROXY_STRICT=true vp task create claude "summarize the diff"
+```
+
+`--no-strict-network`, or `VP_PROXY_STRICT=false` in front of the command,
+turns it off for that launch when the config enables it. `vp task` and
+`vp board work` follow the config key and the environment variable.
+
+Strict mode needs the proxy: with `proxy.enabled: false` the launch is
+refused. `proxy.strict` and `VP_PROXY_STRICT` accept only `true` or `false`;
+any other value stops the launch instead of being read as "off".
+
+How it works:
+
+- VibePod creates a second network, `<network>-internal`
+  (`vibepod-network-internal` by default), as a Docker *internal* network.
+  Containers on it get no route to the outside. On Docker Engine 28.0 or
+  newer the network is also created with gateway mode `isolated`, so it has
+  no address on the host either.
+- The agent container joins only that network.
+- The proxy joins both networks: it receives agent traffic on the internal
+  one and reaches the internet over the regular one.
+
+`vp list` marks such containers with `strict` in the `NETWORK` column (JSON
+key `network`), and they carry the label `vibepod.strict-network=true`.
+
+What changes for the agent:
+
+- **Published ports are refused.** An internal network cannot publish ports,
+  so a launch with `agents.<agent>.ports`, `--publish`, or an agent web UI
+  stops with an error instead of starting without them. `codex login` needs
+  its callback port: log in once with
+  `vp run codex --no-strict-network login`.
+- **Only HTTP(S) leaves the container.** Git over SSH, database connections
+  and other raw TCP or UDP traffic have no route. Use HTTPS remotes.
+- **Tools that ignore proxy variables fail** instead of bypassing the proxy.
+- **Host services go through the proxy.** A local model server on
+  `host.docker.internal` is reached by the proxy, not by the agent, and in
+  `allow` mode needs an allow-list entry.
+- **Extra networks must be internal too.** `--network <name>` is refused
+  unless that network was created with `docker network create --internal`,
+  and the compose-network prompt is skipped. A routed network would give the
+  container a way around the proxy.
+- **External names do not resolve inside the container.** The proxy resolves
+  them. Tools that look a host up before connecting through the proxy fail.
+
+Limits:
+
+- An allowed host can still carry data out. Strict mode decides *where*
+  traffic may go, not *what* it contains: keep the allow-list short.
+- Containers in strict mode share one internal network and can reach each
+  other on it.
+- Before Docker Engine 28.0 an internal network keeps a gateway address on
+  the host, so services listening on all host interfaces stay reachable from
+  the container. A proxy or DNS server running on the host would be a way
+  out. VibePod warns on such an engine, and when the network was created
+  before an upgrade and is not isolated yet.
+- Docker Engine before 23.0.11, and 24.0 to 25.0.4, can forward DNS lookups
+  from internal networks (CVE-2024-29018), which leaves lookups as a way to
+  leak data. VibePod warns when it starts a strict container on such an
+  engine.
+- The container still shares the host kernel; this is network confinement,
+  not a virtual machine.
+- A project `.vibepod/config.yaml` can set `proxy.strict` like any other key.
+  Enable strict mode per launch (`--strict-network`, `VP_PROXY_STRICT=true`)
+  when the project itself is not trusted.
+
+!!! note "Podman"
+    Strict network mode has been developed against Docker's internal
+    networks and is not yet verified on Podman.
