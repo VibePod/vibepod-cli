@@ -3237,7 +3237,7 @@ def test_the_docker_runner_keeps_the_board_token_from_the_agent(
         lambda: {
             "network": "vibepod-network",
             "agents": {"claude": {"env": {"LEAK": TOKEN}, "init": []}},
-            "proxy": {"enabled": False},
+            "proxy": {"enabled": False, "strict": False},
         },
     )
     monkeypatch.setattr(task_cmd, "DockerManager", lambda: manager)
@@ -3290,7 +3290,10 @@ def test_the_docker_runner_backs_the_time_limit_and_tells_hiccups_from_exits(
     monkeypatch.setattr(
         task_cmd,
         "get_config",
-        lambda: {"agents": {"claude": {"env": {}, "init": []}}, "proxy": {"enabled": False}},
+        lambda: {
+            "agents": {"claude": {"env": {}, "init": []}},
+            "proxy": {"enabled": False, "strict": False},
+        },
     )
     monkeypatch.setattr(task_cmd, "DockerManager", lambda: manager)
     monkeypatch.setattr(task_cmd, "is_dir_allowed", lambda path: True)
@@ -3343,7 +3346,10 @@ def test_the_docker_runner_says_when_the_agent_could_not_be_stopped(
     monkeypatch.setattr(
         task_cmd,
         "get_config",
-        lambda: {"agents": {"claude": {"env": {}, "init": []}}, "proxy": {"enabled": False}},
+        lambda: {
+            "agents": {"claude": {"env": {}, "init": []}},
+            "proxy": {"enabled": False, "strict": False},
+        },
     )
     monkeypatch.setattr(task_cmd, "DockerManager", lambda: manager)
     monkeypatch.setattr(task_cmd, "is_dir_allowed", lambda path: True)
@@ -3377,7 +3383,9 @@ def test_the_docker_runner_turns_launch_failures_into_runner_errors(
 ) -> None:
     from vibepod.commands import task as task_cmd
 
-    monkeypatch.setattr(task_cmd, "get_config", lambda: {"agents": {}, "proxy": {"enabled": False}})
+    monkeypatch.setattr(
+        task_cmd, "get_config", lambda: {"agents": {}, "proxy": {"enabled": False, "strict": False}}
+    )
     monkeypatch.setattr(task_cmd, "is_dir_allowed", lambda path: False)
     monkeypatch.setattr(task_cmd.sys.stdin, "isatty", lambda: False)
 

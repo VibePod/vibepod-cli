@@ -758,7 +758,7 @@ def _ports_config(agent: str, ports) -> dict:
         "auto_remove": True,
         "network": "vibepod-network",
         "agents": {agent: agent_cfg},
-        "proxy": {"enabled": False},
+        "proxy": {"enabled": False, "strict": False},
         "logging": {"enabled": False},
     }
 
@@ -1906,7 +1906,7 @@ def _make_config(
         "auto_remove": True,
         "network": "vibepod-network",
         "agents": {"claude": agent_cfg},
-        "proxy": {"enabled": False},
+        "proxy": {"enabled": False, "strict": False},
         "logging": {"enabled": False},
     }
 
@@ -3381,6 +3381,7 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
+        "strict": False,
         "image": "vibepod/proxy:0.1",
         "db_path": str(tmp_path / "proxy" / "proxy.db"),
     }
@@ -3462,6 +3463,7 @@ def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> 
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
+        "strict": False,
         "image": "vibepod/proxy:latest",
         "db_path": str(tmp_path / "proxy" / "proxy.db"),
     }

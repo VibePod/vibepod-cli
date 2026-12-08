@@ -12,7 +12,7 @@ import typer
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager
-from vibepod.core.launch import provision_proxy
+from vibepod.core.launch import provision_proxy, strict_network_requested
 from vibepod.core.profiles import DEFAULT_PROFILE, resolve_profile
 from vibepod.core.proxy_filter import (
     VALID_MODES,
@@ -285,8 +285,9 @@ def proxy_start() -> None:
             ca_dir=ca_dir,
             network=network_name,
             auto_clean=bool(config.get("auto_clean", True)),
+            strict=strict_network_requested(config),
         )
-    except DockerClientError as exc:
+    except (DockerClientError, ValueError) as exc:
         error(str(exc))
         raise typer.Exit(1) from exc
     success("Proxy is running")

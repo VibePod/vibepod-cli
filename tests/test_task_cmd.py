@@ -59,7 +59,7 @@ def _make_config() -> dict:
             "auggie": {"env": {}, "init": []},
             "gemini": {"env": {}, "init": []},
         },
-        "proxy": {"enabled": False},
+        "proxy": {"enabled": False, "strict": False},
         "logging": {"enabled": False},
     }
 
@@ -338,7 +338,11 @@ def test_task_create_cleans_up_herdr_only_on_failure(
     config = _make_config()
     expected_error = typer.Exit
     if failure == "proxy":
-        config["proxy"] = {"enabled": True, "db_path": str(tmp_path / "proxy.db")}
+        config["proxy"] = {
+            "enabled": True,
+            "strict": False,
+            "db_path": str(tmp_path / "proxy.db"),
+        }
         monkeypatch.setattr(
             task_cmd,
             "provision_proxy",
@@ -1610,6 +1614,7 @@ def test_task_create_materializes_source_policy_and_wires_identity(
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
+        "strict": False,
         "image": "vibepod/proxy:0.1",
         "db_path": str(tmp_path / "proxy" / "proxy.db"),
     }

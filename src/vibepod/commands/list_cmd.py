@@ -13,7 +13,7 @@ from vibepod.core import overlay
 from vibepod.core.agents import effective_agent_image, get_agent_shortcut
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager
-from vibepod.core.launch import overlay_enabled
+from vibepod.core.launch import STRICT_NETWORK_LABEL, overlay_enabled
 from vibepod.core.proxy_filter import resolve_container_policy
 from vibepod.utils.console import console, error
 
@@ -57,6 +57,7 @@ def _running_rows(containers: list[Any], config: dict[str, Any]) -> list[dict[st
                 "profile": profile,
                 "provider": provider,
                 "proxy_mode": proxy_mode,
+                "network": "strict" if labels.get(STRICT_NETWORK_LABEL) == "true" else "-",
                 "context": labels.get("vibepod.workspace", "-"),
             },
         )
@@ -160,6 +161,7 @@ def list_agents(
     running_table.add_column("PROFILE")
     running_table.add_column("PROVIDER")
     running_table.add_column("PROXY MODE")
+    running_table.add_column("NETWORK")
     running_table.add_column("CONTEXT")
 
     if running_rows:
@@ -170,6 +172,7 @@ def list_agents(
                 row["profile"],
                 row["provider"],
                 row["proxy_mode"],
+                row["network"],
                 row["context"],
             )
         console.print(running_table)
