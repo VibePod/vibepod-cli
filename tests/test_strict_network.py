@@ -30,13 +30,14 @@ INTERNAL = "vibepod-network-internal"
 # ---------------------------------------------------------------------------
 
 
-def test_strict_is_off_by_default() -> None:
-    assert launch.strict_network_requested({"proxy": {"enabled": True}}) is False
-    assert launch.strict_network_requested({}) is False
+def test_strict_is_on_by_default() -> None:
+    assert launch.strict_network_requested({"proxy": {"enabled": True}}) is True
+    assert launch.strict_network_requested({}) is True
 
 
 def test_strict_follows_the_config_key() -> None:
     assert launch.strict_network_requested({"proxy": {"strict": True}}) is True
+    assert launch.strict_network_requested({"proxy": {"strict": False}}) is False
 
 
 @pytest.mark.parametrize(("flag", "configured"), [(True, False), (False, True)])
@@ -140,11 +141,11 @@ def test_vp_proxy_strict_env_rejects_anything_but_true_or_false(
         launch.strict_network_requested(config_mod.get_config())
 
 
-def test_strict_defaults_to_false_in_config(monkeypatch, tmp_path: Path) -> None:
+def test_strict_defaults_to_true_in_config(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("VP_PROXY_STRICT", raising=False)
-    assert config_mod.get_config()["proxy"]["strict"] is False
+    assert config_mod.get_config()["proxy"]["strict"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -929,9 +930,21 @@ def test_open_run_is_unchanged(monkeypatch, tmp_path: Path, run_env: Path) -> No
     assert list(mapping) == ["172.18.0.3"]
 
 
+def test_strict_run_is_the_default(monkeypatch, tmp_path: Path, run_env: Path) -> None:
+    manager = _StrictManager()
+
+    result = _run(
+        monkeypatch, _config(tmp_path, strict=None), manager, "claude", "-w", str(run_env), "-d"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert manager.run_kwargs is not None
+    assert manager.run_kwargs["network"] == INTERNAL
+
+
 def test_strict_flag_enables_strict_mode(monkeypatch, tmp_path: Path, run_env: Path) -> None:
     manager = _StrictManager()
-    config = _config(tmp_path, strict=None)
+    config = _config(tmp_path, strict=False)
 
     result = _run(
         monkeypatch,
@@ -1187,6 +1200,36 @@ def test_open_task_is_unchanged(monkeypatch, tmp_path: Path, task_env: Path) -> 
     assert manager.run_kwargs is not None
     assert manager.run_kwargs["network"] == NETWORK
     assert "vibepod.strict-network" not in manager.run_kwargs["extra_labels"]
+
+
+@pytest.mark.parametrize(
+    ("configured", "flag", "network"),
+    [
+        (None, [], INTERNAL),
+        (None, ["--no-strict-network"], NETWORK),
+        (False, ["--strict-network"], INTERNAL),
+    ],
+)
+def test_task_create_takes_the_strict_flag(
+    monkeypatch,
+    tmp_path: Path,
+    task_env: Path,
+    configured: bool | None,
+    flag: list[str],
+    network: str,
+) -> None:
+    manager = _StrictManager()
+    monkeypatch.setattr(task_cmd, "get_config", lambda: _config(tmp_path, strict=configured))
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: manager)
+
+    result = CliRunner().invoke(
+        app,
+        ["task", "create", "claude", "hi", "-w", str(task_env), "--timeout", "none", *flag],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert manager.run_kwargs is not None
+    assert manager.run_kwargs["network"] == network
 
 
 def test_strict_task_refuses_published_ports(monkeypatch, tmp_path: Path, task_env: Path) -> None:

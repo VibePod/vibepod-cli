@@ -535,14 +535,14 @@ _ENGINE_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 def strict_network_requested(config: dict[str, Any], flag: bool | None = None) -> bool:
     """Whether a launch must be confined to the internal network.
 
-    An explicit flag wins over ``proxy.strict``. Anything but a boolean there
-    is an error: guessing the meaning of ``"false"`` would decide a security
-    setting by accident.
+    On by default. An explicit flag wins over ``proxy.strict``. Anything but a
+    boolean there is an error: guessing the meaning of ``"false"`` would decide
+    a security setting by accident.
     """
     if flag is not None:
         return flag
     proxy_cfg = config.get("proxy", {})
-    value = proxy_cfg.get("strict", False) if isinstance(proxy_cfg, dict) else False
+    value = proxy_cfg.get("strict", True) if isinstance(proxy_cfg, dict) else True
     if not isinstance(value, bool):
         raise ValueError(
             f"proxy.strict (VP_PROXY_STRICT) must be true or false, got {value!r}.",
@@ -560,14 +560,16 @@ def check_strict_launch(*, proxy_enabled: bool, ports: dict[str, Any] | None) ->
     if not proxy_enabled:
         raise ValueError(
             "Strict network mode needs the VibePod proxy, which is disabled "
-            "(proxy.enabled / VP_PROXY_ENABLED). Enable the proxy or turn strict mode off.",
+            "(proxy.enabled / VP_PROXY_ENABLED). Enable the proxy, or turn strict mode off "
+            "with proxy.strict: false (VP_PROXY_STRICT=false).",
         )
     if ports:
         listed = ", ".join(sorted(str(key) for key in ports))
         raise ValueError(
             f"Strict network mode cannot publish ports ({listed}): an internal network has "
             "no route to the host. Remove the port mapping, or start this container without "
-            "strict mode (--no-strict-network on `vp run`, or VP_PROXY_STRICT=false).",
+            "strict mode (--no-strict-network on `vp run` and `vp task create`, or "
+            "VP_PROXY_STRICT=false).",
         )
 
 

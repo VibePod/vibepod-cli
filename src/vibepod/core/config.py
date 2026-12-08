@@ -224,8 +224,8 @@ def _default_config() -> dict[str, Any]:
         "proxy": {
             "enabled": True,
             # Strict network mode: agents join an internal network whose only
-            # way out is the proxy (see core/launch.py).
-            "strict": False,
+            # way out is the proxy (see core/launch.py). On unless turned off.
+            "strict": True,
             "image": DEFAULT_IMAGES["proxy"],
             "db_path": str(config_root / "proxy" / "proxy.db"),
             "ca_dir": str(config_root / "proxy" / "mitmproxy"),

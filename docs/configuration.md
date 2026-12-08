@@ -235,7 +235,7 @@ logging:
 
 proxy:
   enabled: true
-  strict: false # true: agents join an internal network, the proxy is the only way out
+  strict: true # agents join an internal network, the proxy is the only way out
   image: vibepod/proxy:latest
   db_path: ~/.config/vibepod/proxy/proxy.db
   ca_dir: ~/.config/vibepod/proxy/mitmproxy
@@ -260,7 +260,7 @@ These variables override the corresponding config keys without editing any file:
 | `VP_SELINUX_RELABEL`   | `selinux_relabel`   | `VP_SELINUX_RELABEL=true`                |
 | `VP_DATASETTE_PORT`    | `logging.ui_port`   | `VP_DATASETTE_PORT=9001`                 |
 | `VP_PROXY_ENABLED`     | `proxy.enabled`     | `VP_PROXY_ENABLED=false`                 |
-| `VP_PROXY_STRICT`      | `proxy.strict`      | `VP_PROXY_STRICT=true`                   |
+| `VP_PROXY_STRICT`      | `proxy.strict`      | `VP_PROXY_STRICT=false`                  |
 | `VP_PROXY_FILTER_MODE` | `proxy.filter.mode` | `VP_PROXY_FILTER_MODE=allow`             |
 | `VP_LLM_ENABLED`       | `llm.enabled`       | `VP_LLM_ENABLED=true`                    |
 | `VP_LLM_BASE_URL`      | `llm.base_url`      | `VP_LLM_BASE_URL=http://localhost:11434` |
@@ -581,30 +581,33 @@ error.
 
 ### Strict network mode
 
-By default the proxy is a path the container is asked to take: `HTTP_PROXY`
-points at it, but `curl --noproxy '*' https://example.com` or any tool that
-ignores proxy variables still connects directly. Strict network mode removes
-the direct route, so the allow/deny filter and the request log cover
-everything that leaves the container.
+Strict network mode is on by default. Without it the proxy is only a path
+the container is asked to take: `HTTP_PROXY` points at it, but
+`curl --noproxy '*' https://example.com` or any tool that ignores proxy
+variables still connects directly. Strict network mode removes the direct
+route, so the allow/deny filter and the request log cover everything that
+leaves the container.
+
+Turning it off is an explicit choice, for good or for one launch:
 
 ```yaml
 proxy:
-  strict: true
+  strict: false
 ```
-
-Or for one launch:
 
 ```bash
-vp run claude --strict-network
-VP_PROXY_STRICT=true vp task create claude "summarize the diff"
+vp run claude --no-strict-network
+vp task create claude "summarize the diff" --no-strict-network
+VP_PROXY_STRICT=false vp board work
 ```
 
-`--no-strict-network`, or `VP_PROXY_STRICT=false` in front of the command,
-turns it off for that launch when the config enables it. `vp task` and
-`vp board work` follow the config key and the environment variable.
+`--strict-network` turns it back on for one launch when the config disables
+it. `vp board work` follows the config key and the environment variable.
 
 Strict mode needs the proxy: with `proxy.enabled: false` the launch is
-refused. `proxy.strict` and `VP_PROXY_STRICT` accept only `true` or `false`;
+refused until strict mode is turned off as well. Launches that strict mode
+cannot honor stop with an error rather than quietly running unconfined.
+`proxy.strict` and `VP_PROXY_STRICT` accept only `true` or `false`;
 any other value stops the launch instead of being read as "off".
 
 How it works:
@@ -625,7 +628,8 @@ What changes for the agent:
 
 - **Published ports are refused.** An internal network cannot publish ports,
   so a launch with `agents.<agent>.ports`, `--publish`, or an agent web UI
-  stops with an error instead of starting without them. `codex login` needs
+  (such as `dsh`, which publishes one by default) stops with an error instead
+  of starting without them. `codex login` needs
   its callback port: log in once with
   `vp run codex --no-strict-network login`.
 - **Only HTTP(S) leaves the container.** Git over SSH, database connections
@@ -662,9 +666,9 @@ Limits:
   engine.
 - The container still shares the host kernel; this is network confinement,
   not a virtual machine.
-- A project `.vibepod/config.yaml` can set `proxy.strict` like any other key.
-  Enable strict mode per launch (`--strict-network`, `VP_PROXY_STRICT=true`)
-  when the project itself is not trusted.
+- A project `.vibepod/config.yaml` can set `proxy.strict: false` like any
+  other key. Force strict mode per launch (`--strict-network`,
+  `VP_PROXY_STRICT=true`) when the project itself is not trusted.
 
 !!! note "Podman"
     Strict network mode has been developed against Docker's internal

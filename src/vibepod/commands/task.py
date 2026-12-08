@@ -349,6 +349,15 @@ def task_create_command(
         str | None,
         typer.Option("--profile", help="Credential profile to use (see `vp profile list`)"),
     ] = None,
+    strict_network: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-network/--no-strict-network",
+            help="Confine the container to an internal network whose only way out is "
+            "the proxy (default: proxy.strict)",
+            show_default=False,
+        ),
+    ] = None,
     provider: Annotated[
         list[str] | None,
         typer.Option(
@@ -374,6 +383,7 @@ def task_create_command(
         profile=profile,
         provider_names=provider,
         passthrough_args=_context_args(ctx),
+        strict_network=strict_network,
     )
 
 
@@ -490,6 +500,7 @@ def launch_task(
     extra_mounts: list[tuple[str, str, str]] | None = None,
     allow_check_path: Path | None = None,
     forbidden_env_values: Collection[str] = (),
+    strict_network: bool | None = None,
 ) -> LaunchedTask:
     """Starts a headless agent task and records it, without waiting for it.
 
@@ -611,7 +622,7 @@ def launch_task(
         } or None
     # Checked before Docker is touched, so a refused launch leaves nothing behind.
     try:
-        strict = strict_network_requested(config)
+        strict = strict_network_requested(config, strict_network)
         if strict:
             check_strict_launch(
                 proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
@@ -1052,6 +1063,7 @@ def task_create(
     provider_names: list[str] | None = None,
     passthrough_args: list[str] | None = None,
     deprecated_alias: bool = False,
+    strict_network: bool | None = None,
 ) -> None:
     """Start an agent task in the background and print its id.
 
@@ -1078,6 +1090,7 @@ def task_create(
         profile=profile,
         provider_names=provider_names,
         passthrough_args=passthrough_args,
+        strict_network=strict_network,
     )
     record = launched.record
     container = launched.container
