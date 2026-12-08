@@ -637,7 +637,10 @@ What changes for the agent:
 - **Extra networks must be internal too.** `--network <name>` is refused
   unless that network was created with `docker network create --internal`,
   and the compose-network prompt is skipped. A routed network would give the
-  container a way around the proxy.
+  container a way around the proxy. VibePod also warns when such a network
+  still has an address on the host: create it with
+  `-o com.docker.network.bridge.gateway_mode_ipv4=isolated` (and
+  `gateway_mode_ipv6=isolated` if it has IPv6) on Docker Engine 28.0 or newer.
 - **External names do not resolve inside the container.** The proxy resolves
   them. Tools that look a host up before connecting through the proxy fail.
 
@@ -651,7 +654,8 @@ Limits:
   the host, so services listening on all host interfaces stay reachable from
   the container. A proxy or DNS server running on the host would be a way
   out. VibePod warns on such an engine, and when the network was created
-  before an upgrade and is not isolated yet.
+  before an upgrade and is not isolated yet. A network with IPv6 counts as
+  isolated only when both its IPv4 and IPv6 gateways are.
 - Docker Engine before 23.0.11, and 24.0 to 25.0.4, can forward DNS lookups
   from internal networks (CVE-2024-29018), which leaves lookups as a way to
   leak data. VibePod warns when it starts a strict container on such an

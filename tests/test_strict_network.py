@@ -166,9 +166,10 @@ class _Network:
         internal: bool,
         options: dict[str, str] | None = None,
         fail_connect: Exception | None = None,
+        ipv6: bool = False,
     ) -> None:
         self.name = name
-        self.attrs = {"Internal": internal, "Options": dict(options or {})}
+        self.attrs = {"Internal": internal, "Options": dict(options or {}), "EnableIPv6": ipv6}
         self.connect_calls: list[tuple[Any, dict[str, Any]]] = []
         self._fail_connect = fail_connect
 
@@ -346,6 +347,34 @@ def test_ensure_internal_network_rejects_an_existing_routed_network() -> None:
         manager.ensure_internal_network(INTERNAL)
 
 
+def test_a_dual_stack_network_needs_both_gateways_isolated() -> None:
+    """Docker keeps the IPv6 bridge address on the host unless that mode is isolated too."""
+    ipv4_only = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+    half = _manager(_Network(INTERNAL, internal=True, options=ipv4_only, ipv6=True))
+    both = _manager(_Network(INTERNAL, internal=True, options=ISOLATED_OPTIONS, ipv6=True))
+
+    assert half.ensure_internal_network(INTERNAL, isolate_gateway=True) is False
+    assert both.ensure_internal_network(INTERNAL, isolate_gateway=True) is True
+
+
+def test_an_ipv4_only_network_needs_only_the_ipv4_gateway_isolated() -> None:
+    ipv4_only = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+    manager = _manager(_Network(INTERNAL, internal=True, options=ipv4_only))
+
+    assert manager.ensure_internal_network(INTERNAL, isolate_gateway=True) is True
+
+
+def test_network_gateway_isolated_reports_the_three_states() -> None:
+    manager = _manager(
+        _Network("cut", internal=True, options=ISOLATED_OPTIONS),
+        _Network("plain", internal=True),
+    )
+
+    assert manager.network_gateway_isolated("cut") is True
+    assert manager.network_gateway_isolated("plain") is False
+    assert manager.network_gateway_isolated("missing") is None
+
+
 def test_network_is_internal_reports_the_three_states() -> None:
     manager = _manager(_Network("closed", internal=True), _Network("open", internal=False))
 
@@ -441,6 +470,9 @@ class _StrictManager:
 
     def network_is_internal(self, name: str) -> bool | None:
         return self.networks.get(name)
+
+    def network_gateway_isolated(self, name: str) -> bool | None:
+        return None if name not in self.networks else name in self.isolated
 
     def ensure_connected(
         self,
@@ -602,6 +634,77 @@ def test_open_launch_only_warns_when_the_reattach_fails(monkeypatch) -> None:
     assert any("cannot attach" in message for message in warnings)
 
 
+class _ReplacingManager(_StrictManager):
+    """A newer `:latest` proxy image is available, so the running proxy is replaced."""
+
+    def __init__(self, old_proxy_networks: list[str], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.old_proxy = type(
+            "_Proxy",
+            (),
+            {"attrs": {"NetworkSettings": {"Networks": dict.fromkeys(old_proxy_networks, {})}}},
+        )()
+        self.removed: list[Any] = []
+
+    def pull_if_newer(self, image: str, auto_clean: bool = False) -> bool:
+        return True
+
+    def require_proxy_image(self, image: str, policy_schema: str) -> None:
+        pass
+
+    def find_proxy(self) -> Any:
+        return self.old_proxy
+
+    def remove_proxy(self, existing: Any, timeout: float = 15.0) -> None:
+        self.removed.append(existing)
+
+
+def _provision_latest(manager: Any, *, network: str, strict: bool) -> Any:
+    return launch.provision_proxy(
+        manager,
+        image="vibepod/proxy:latest",
+        db_path=Path("/tmp/proxy.db"),
+        ca_dir=Path("/tmp/ca"),
+        network=network,
+        auto_clean=False,
+        strict=strict,
+    )
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_replaced_proxy_rejoins_the_internal_networks_of_other_projects(strict: bool) -> None:
+    """A strict agent on team-a keeps its way out when a team-b launch replaces the proxy."""
+    manager = _ReplacingManager(
+        ["team-a", "team-a-internal", "team-b"],
+        networks={"team-a-internal": True},
+    )
+
+    _provision_latest(manager, network="team-b", strict=strict)
+
+    assert manager.removed == [manager.old_proxy]
+    attached = [name for _, name, _ in manager.proxy_attached]
+    assert "team-a-internal" in attached
+    assert attached.count("team-b-internal") == (1 if strict else 0)
+    assert "team-b" not in attached  # only internal networks are restored
+
+
+def test_a_replaced_proxy_does_not_recreate_a_removed_internal_network() -> None:
+    manager = _ReplacingManager(["team-a-internal"])
+
+    _provision_latest(manager, network="team-b", strict=False)
+
+    assert manager.proxy_attached == []
+    assert "team-a-internal" not in manager.networks
+
+
+def test_a_replaced_proxy_rejoins_its_own_internal_network_once() -> None:
+    manager = _ReplacingManager([NETWORK, INTERNAL], networks={INTERNAL: True})
+
+    _provision_latest(manager, network=NETWORK, strict=True)
+
+    assert manager.proxy_attached == [(manager.proxy, INTERNAL, ["vibepod-proxy"])]
+
+
 def test_strict_launch_fails_when_the_proxy_cannot_join() -> None:
     manager = _StrictManager()
 
@@ -637,6 +740,31 @@ def test_prepare_strict_network_accepts_an_internal_extra_network() -> None:
     manager = _StrictManager(networks={"db-internal": True})
 
     assert launch.prepare_strict_network(manager, NETWORK, extra_network="db-internal") == INTERNAL
+
+
+def test_prepare_strict_network_warns_about_an_extra_network_reaching_the_host(
+    monkeypatch,
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(launch, "warning", warnings.append)
+    manager = _StrictManager(networks={"db-internal": True})
+
+    launch.prepare_strict_network(manager, NETWORK, extra_network="db-internal")
+
+    assert len(warnings) == 1
+    assert "db-internal" in warnings[0]
+    assert "gateway_mode_ipv4=isolated" in warnings[0]
+
+
+def test_prepare_strict_network_accepts_an_isolated_extra_network_quietly(monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(launch, "warning", warnings.append)
+    manager = _StrictManager(networks={"db-internal": True})
+    manager.isolated.add("db-internal")
+
+    launch.prepare_strict_network(manager, NETWORK, extra_network="db-internal")
+
+    assert warnings == []
 
 
 @pytest.mark.parametrize("networks", [{"compose_default": False}, {}])

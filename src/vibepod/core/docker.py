@@ -871,10 +871,18 @@ def _network_internal(network: Any) -> bool:
 
 
 def _network_gateway_isolated(network: Any) -> bool:
-    """Whether an inspected network's bridge has no address on the host."""
+    """Whether an inspected network's bridge has no address on the host.
+
+    Every address family the network has must be isolated: a dual-stack network
+    with only the IPv4 gateway isolated keeps its IPv6 bridge address on the host.
+    """
     attrs = getattr(network, "attrs", None)
     options = attrs.get("Options") if isinstance(attrs, dict) else None
-    return isinstance(options, dict) and options.get(_GATEWAY_MODE_OPTIONS[0]) == "isolated"
+    if not isinstance(attrs, dict) or not isinstance(options, dict):
+        return False
+    ipv4_mode, ipv6_mode = _GATEWAY_MODE_OPTIONS
+    modes = (ipv4_mode, ipv6_mode) if attrs.get("EnableIPv6") is True else (ipv4_mode,)
+    return all(options.get(mode) == "isolated" for mode in modes)
 
 
 def _version_is_podman(version: Any) -> bool:
@@ -1349,6 +1357,11 @@ class DockerManager:
         """True/False for an existing network, None when there is no such network."""
         network = self._find_network(name)
         return None if network is None else _network_internal(network)
+
+    def network_gateway_isolated(self, name: str) -> bool | None:
+        """Whether a network's bridge has no address on the host; None when it is missing."""
+        network = self._find_network(name)
+        return None if network is None else _network_gateway_isolated(network)
 
     def connect_network(self, container: Any, network_name: str) -> None:
         try:

@@ -656,7 +656,22 @@ def prepare_strict_network(manager: Any, network_name: str, *, extra_network: st
             f"(found {version or 'an unknown version'}): services listening on the Docker "
             "host stay reachable from strict containers.",
         )
+    if extra_network and extra_network != internal:
+        _warn_unless_gateway_isolated(manager, extra_network)
     return internal
+
+
+def _warn_unless_gateway_isolated(manager: Any, network: str) -> None:
+    """Warn when an extra internal network still has an address on the host."""
+    probe = getattr(manager, "network_gateway_isolated", None)
+    if not callable(probe) or probe(network) is not False:
+        return
+    warning(
+        f"Network {network} has no gateway isolation, so services listening on the Docker "
+        "host stay reachable from strict containers through it. On Docker Engine 28.0 or "
+        "newer, recreate it with `-o com.docker.network.bridge.gateway_mode_ipv4=isolated` "
+        "(and `gateway_mode_ipv6=isolated` if it has IPv6).",
+    )
 
 
 def _join_internal_network(manager: Any, proxy: Any, network: str, *, strict: bool) -> None:
@@ -667,7 +682,12 @@ def _join_internal_network(manager: Any, proxy: Any, network: str, *, strict: bo
         manager.ensure_connected(proxy, internal, aliases=[PROXY_NETWORK_ALIAS])
         return
     # An open launch can recreate the proxy while strict agents are running;
-    # without this they would lose their only way out. Never creates the network.
+    # without this they would lose their only way out.
+    _reconnect_internal_network(manager, proxy, internal)
+
+
+def _reconnect_internal_network(manager: Any, proxy: Any, internal: str) -> None:
+    """Re-attach the proxy to an existing internal network; never creates one."""
     probe = getattr(manager, "network_is_internal", None)
     if not callable(probe):
         return
@@ -679,6 +699,16 @@ def _join_internal_network(manager: Any, proxy: Any, network: str, *, strict: bo
             f"Could not reconnect the proxy to {internal}; containers in strict network "
             f"mode stay offline until the next strict launch: {exc}",
         )
+
+
+def _strict_memberships(proxy: Any) -> list[str]:
+    """Internal networks a proxy container is attached to, from its inspect data."""
+    attrs = getattr(proxy, "attrs", None)
+    settings = attrs.get("NetworkSettings") if isinstance(attrs, dict) else None
+    networks = settings.get("Networks") if isinstance(settings, dict) else None
+    if not isinstance(networks, dict):
+        return []
+    return sorted(name for name in networks if str(name).endswith(STRICT_NETWORK_SUFFIX))
 
 
 def provision_proxy(
@@ -700,8 +730,11 @@ def provision_proxy(
     container is removed, or the in-use image cannot be reclaimed).
 
     With *strict*, the proxy also joins the internal network that strict
-    agents are confined to.
+    agents are confined to. A replaced proxy's replacement rejoins every
+    internal network the old one served, so strict agents started from other
+    projects keep their way out.
     """
+    restore: list[str] = []
     if _is_latest_tag(image):
         if manager.pull_if_newer(image, auto_clean=False):
             manager.require_proxy_image(image, policy_schema)
@@ -711,6 +744,7 @@ def provision_proxy(
                 # so leaving it would keep serving the superseded image for the
                 # life of the container. remove_proxy tolerates a concurrent
                 # launch removing it first.
+                restore = _strict_memberships(existing)
                 manager.remove_proxy(existing)
     container = manager.ensure_proxy(
         image=image,
@@ -720,6 +754,9 @@ def provision_proxy(
         policy_schema=policy_schema,
     )
     _join_internal_network(manager, container, network, strict=strict)
+    for internal in restore:
+        if internal != strict_network_name(network):
+            _reconnect_internal_network(manager, container, internal)
     if auto_clean:
         manager.clean_untagged_images()
     return container
