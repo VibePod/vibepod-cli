@@ -191,6 +191,16 @@ def test_oversized_line_is_dropped_without_losing_the_next(relay) -> None:
     assert relay_obj.dropped == 1
 
 
+def test_deeply_nested_line_is_dropped_without_losing_the_next(relay) -> None:
+    relay_obj, recorder = relay
+    nested = b"[" * 2000 + b"]" * 2000
+    assert len(nested) <= MAX_LINE_BYTES
+    _append(relay_obj, nested + b"\n" + _line(_event("idle")))
+    relay_obj.poll()
+    assert recorder.states == ["idle"]
+    assert relay_obj.dropped == 1
+
+
 def test_reads_are_bounded_per_poll(monkeypatch, relay) -> None:
     monkeypatch.setattr(herdr_relay, "MAX_READ_BYTES", 2 * MAX_LINE_BYTES)
     relay_obj, recorder = relay

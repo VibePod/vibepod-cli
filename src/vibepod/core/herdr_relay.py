@@ -77,7 +77,8 @@ def validate_event(line: bytes, pane_id: str, agent: str) -> dict[str, Any] | No
         return None
     try:
         event = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        # a deeply nested line fits in MAX_LINE_BYTES but exceeds the recursion limit
         return None
     if not isinstance(event, dict):
         return None
