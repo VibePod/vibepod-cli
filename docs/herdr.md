@@ -46,7 +46,8 @@ through a file instead:
    `params` of a `pane.report_agent` request — to that file.
 3. The attached `vp run` on the host tails the file (every 250 ms) and
    forwards each new line to the herdr socket as `pane.report_agent`, in
-   order. The directory is removed when the run ends.
+   order. When the run ends it forwards what is left, for at most 5 seconds,
+   and removes the directory.
 
 The container is not trusted to send arbitrary socket requests. A line is
 forwarded only when it is a JSON object of at most 4 KB with the string
