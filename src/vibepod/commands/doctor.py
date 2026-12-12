@@ -787,6 +787,7 @@ def _dash_registration(agent: str, cfg_dir: Path) -> str:
 
 def _dash_reachable(url: str) -> tuple[bool, str, bool]:
     """GET {url}/healthz; (ok, detail, hostname-does-not-resolve)."""
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -800,6 +801,8 @@ def _dash_reachable(url: str) -> tuple[bool, str, bool]:
         return False, f"HTTP {exc.code}", False
     except (urllib.error.URLError, OSError) as exc:
         return False, str(exc), dash_core.is_name_resolution_error(exc)
+    except (http.client.HTTPException, ValueError) as exc:
+        return False, f"{type(exc).__name__}: {exc}", False
 
 
 @app.command("dash")

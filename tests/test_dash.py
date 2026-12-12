@@ -474,6 +474,53 @@ def test_report_can_stay_quiet(capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
+@pytest.fixture
+def not_http_port() -> Iterator[int]:
+    """A listener that answers like an SSH server, i.e. not with HTTP."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                continue
+            with conn:
+                try:
+                    conn.recv(4096)
+                    conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        listener.close()
+
+
+def test_report_survives_a_server_that_does_not_speak_http(not_http_port: int, capsys) -> None:
+    url = f"http://127.0.0.1:{not_http_port}"
+    target = dash.make_target("claude", Path("/work/proj"), {"dash": {"url": url}})
+    assert target is not None
+    assert dash.report(target, "done") is False
+    assert "dash" in capsys.readouterr().out.lower()
+
+
+def test_the_fallback_probe_survives_a_server_that_does_not_speak_http(
+    not_http_port: int,
+) -> None:
+    url = f"http://vibepod-dash.invalid:{not_http_port}"
+    assert dash.usable_host_url(url) == url
+
+
 def test_apply_wires_env_and_hooks(dash_server: Any, tmp_path: Path) -> None:
     config = {"dash": {"url": server_url(dash_server)}}
     target, env = dash.apply_dash_if_enabled(
@@ -772,6 +819,24 @@ def test_doctor_dash_summarizes_every_agent(monkeypatch, tmp_path: Path, dash_se
     for agent in SUPPORTED_AGENTS:
         assert agent in output
     assert "dash integration per agent" in output
+
+
+def test_doctor_dash_reports_a_server_that_does_not_speak_http(
+    monkeypatch,
+    tmp_path: Path,
+    not_http_port: int,
+) -> None:
+    from typer.testing import CliRunner
+
+    from vibepod.cli import app
+
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("VPDASH_URL", f"http://127.0.0.1:{not_http_port}")
+
+    result = CliRunner().invoke(app, ["doctor", "dash"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "problem(s) found" in result.output
 
 
 @pytest.mark.parametrize(

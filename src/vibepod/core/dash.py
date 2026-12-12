@@ -13,6 +13,7 @@ a run.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib.resources
 import json
 import os
@@ -163,7 +164,7 @@ def _answers(url: str) -> bool:
     try:
         with urllib.request.urlopen(f"{url}/healthz", timeout=2):
             return True
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -410,7 +411,8 @@ def report(
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT):
             return True
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    # HTTPException: something answered, but not with HTTP (a wrong port).
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         if not quiet:
             _warn_once(target.host_url, state, exc)
         return False
