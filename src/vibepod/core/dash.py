@@ -107,6 +107,14 @@ def resolve_url(config: dict[str, Any]) -> str | None:
         return None
     if "://" not in raw:
         raw = f"http://{raw}"
+    try:
+        # A port that is not a number in range would raise later, mid-run.
+        _ = urllib.parse.urlsplit(raw).port
+    except ValueError:
+        if raw not in _warned_urls:
+            _warned_urls.add(raw)
+            warning(f"dash: ignoring invalid dashboard URL '{raw}'")
+        return None
     return raw
 
 

@@ -105,6 +105,30 @@ def test_bare_host_gets_a_scheme() -> None:
     assert dash.resolve_url({"dash": {"url": "dash.local:8765"}}) == "http://dash.local:8765"
 
 
+@pytest.mark.parametrize("url", ["http://localhost:abc", "dash.local:99999"])
+def test_a_url_with_an_invalid_port_is_ignored_with_a_warning(
+    url: str,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    config = {"dash": {"url": url}}
+    assert dash.resolve_url(config) is None
+    target, env = dash.apply_dash_if_enabled(
+        "claude",
+        tmp_path,
+        tmp_path,
+        config,
+        config_mount_path="/claude",
+        no_dash=False,
+    )
+    assert target is None
+    assert env == {}
+    labels = {dash.AGENT_LABEL: "claude", dash.AGENT_ID_LABEL: "abc"}
+    assert dash.target_from_labels(labels, config) is None
+    out = capsys.readouterr().out
+    assert out.count("invalid dashboard URL") == 1
+
+
 def test_disabled_by_config() -> None:
     assert dash.dash_enabled({}) is True
     assert dash.dash_enabled({"dash": False}) is False
