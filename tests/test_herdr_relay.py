@@ -97,7 +97,10 @@ def test_validate_rejects_untrusted_events(event: dict) -> None:
     assert validate_event(json.dumps(event).encode(), PANE, "claude") is None
 
 
-@pytest.mark.parametrize("raw", [b"not json", b"[1, 2]", b"\xff\xfe", b'"idle"'])
+@pytest.mark.parametrize(
+    "raw",
+    [b"not json", b"[1, 2]", b"\xff\xfe", b'"idle"', b"[" * 2000 + b"]" * 2000],
+)
 def test_validate_rejects_malformed_lines(raw: bytes) -> None:
     assert validate_event(raw, PANE, "claude") is None
 
@@ -192,12 +195,19 @@ def test_oversized_line_is_dropped_without_losing_the_next(relay) -> None:
     assert relay_obj.dropped == 1
 
 
-def test_deeply_nested_line_is_dropped_without_losing_the_next(relay) -> None:
+def test_too_deeply_nested_line_is_dropped_without_losing_the_next(monkeypatch, relay) -> None:
     relay_obj, recorder = relay
-    nested = b"[" * 2000 + b"]" * 2000
-    assert len(nested) <= MAX_LINE_BYTES
-    _append(relay_obj, nested + b"\n" + _line(_event("idle")))
-    relay_obj.poll()
+    loads = json.loads
+
+    def _loads(text: str) -> object:
+        # the depth at which decoding gives up depends on the Python version
+        if text.startswith("["):
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return loads(text)
+
+    monkeypatch.setattr(herdr_relay.json, "loads", _loads)
+    _append(relay_obj, b"[" * 2000 + b"]" * 2000 + b"\n" + _line(_event("idle")))
+    assert relay_obj.poll() == 1
     assert recorder.states == ["idle"]
     assert relay_obj.dropped == 1
 
