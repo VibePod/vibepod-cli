@@ -61,6 +61,14 @@ jobs:
           snap run --shell vibepod <<'SH'
           exec "$SNAP/bin/python3" "$PWD/scripts/smoke_snap.py"
           SH
+      # Same workaround as the CI integration job: on Ubuntu runners pasta cannot be stopped
+      # when the last container leaves a network, which fails `vibepod stop`.
+      - name: Use slirp4netns for rootless Podman networking
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q slirp4netns
+          mkdir -p ~/.config/containers
+          printf '[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' > ~/.config/containers/containers.conf
       - name: Validate the packaged CLI with rootless Podman
         env:
           VP_SNAP_EXPECTED_RUNTIME: rootless-podman
