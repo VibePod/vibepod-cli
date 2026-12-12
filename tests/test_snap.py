@@ -34,7 +34,8 @@ def _run_lifecycle_step(
 
     Returns the file recording the craftctl calls.
     """
-    if sys.platform == "win32" or sys.version_info < (3, 11):
+    # Off Linux the scriptlets would also meet BSD sed, whose -i takes a suffix argument.
+    if not sys.platform.startswith("linux") or sys.version_info < (3, 11):
         pytest.skip("Snapcraft builds on Linux with Python 3.12")
     recipe = yaml.safe_load((ROOT / "snap/snapcraft.yaml").read_text())
     stubs = tmp_path / "stubs"
