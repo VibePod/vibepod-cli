@@ -143,7 +143,14 @@ def dashboard(
     """Serve only sanitized quota snapshots; run vp usage watch separately to collect."""
     from vibepod.core.usage_dashboard import make_server
 
-    server = make_server(UsageStore(), port)
+    try:
+        server = make_server(UsageStore(), port)
+    except OSError as exc:
+        error(
+            f"Could not start the dashboard on 127.0.0.1:{port} ({exc.strerror or exc}). "
+            "Choose another port with --port.",
+        )
+        raise typer.Exit(1) from None
     url = f"http://127.0.0.1:{port}"
     info(f"Subscription dashboard: {url}")
     info("Run vp usage watch in another terminal for ongoing collection.")

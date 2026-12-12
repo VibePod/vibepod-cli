@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
+import sys
 import threading
 
 import pytest
+from typer.testing import CliRunner
 
+from vibepod.cli import app
 from vibepod.core.subscription_usage import UsageStore, Window
 from vibepod.core.usage_dashboard import make_server
 
@@ -57,3 +61,19 @@ def test_dashboard_rejects_cross_origin_and_dns_rebinding(dashboard):
     assert request(dashboard, headers={"Origin": "null"})[0] == 403
     origin = f"http://127.0.0.1:{dashboard.server_port}"
     assert request(dashboard, headers={"Origin": origin})[0] == 200
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SO_REUSEADDR lets Windows share the port")
+def test_dashboard_reports_a_busy_port_without_a_traceback(tmp_path, monkeypatch):
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        result = CliRunner().invoke(
+            app,
+            ["usage", "dashboard", "--port", str(port), "--no-open"],
+        )
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert f"127.0.0.1:{port}" in result.output
