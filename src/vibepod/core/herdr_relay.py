@@ -239,8 +239,11 @@ class HerdrEventRelay:
         self._thread.start()
 
     def close(self) -> None:
-        # one deadline for the join and the drain; past it nothing more is forwarded
-        self._deadline = time.monotonic() + CLOSE_TIMEOUT
+        # one deadline for the join and the drain; past it nothing more is forwarded.
+        # A later close (atexit) keeps it, or a thread still stuck in a herdr
+        # request would resume forwarding after the caller released the agent.
+        if self._deadline is None:
+            self._deadline = time.monotonic() + CLOSE_TIMEOUT
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=CLOSE_TIMEOUT)

@@ -396,6 +396,71 @@ def test_close_is_bounded_when_herdr_does_not_answer(monkeypatch, tmp_path: Path
     assert len(sent) == 1
 
 
+def test_close_stops_draining_at_its_deadline(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.5)
+    sent: list[dict] = []
+
+    def _slow_herdr(event: dict) -> bool:
+        sent.append(event)
+        threading.Event().wait(0.05)
+        return True
+
+    relay_obj = HerdrEventRelay(PANE, _slow_herdr, agent="claude", root=tmp_path / "r", interval=60)
+    relay_obj.prepare()
+    relay_obj.start()
+    _append(relay_obj, _line(_event("working")) * 100)
+
+    began = time.monotonic()
+    relay_obj.close()
+    # forwarding all 100 would take five seconds
+    assert time.monotonic() - began < 3
+    assert 0 < len(sent) < 100
+    assert not relay_obj.host_dir.exists()
+
+
+class _StuckHerdr:
+    """A herdr that accepts requests but replies only once released."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, event: dict) -> bool:
+        self.events.append(event)
+        self.started.set()
+        self.release.wait(10)
+        return True
+
+
+def test_close_does_not_wait_past_its_deadline_for_the_thread(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.2)
+    stuck = _StuckHerdr()
+    relay_obj = HerdrEventRelay(PANE, stuck, agent="claude", root=tmp_path / "r", interval=0.01)
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) + _line(_event("blocked")) + _line(_event("idle")))
+    relay_obj.start()
+    thread = relay_obj._thread
+    assert thread is not None
+    assert stuck.started.wait(5)
+
+    began = time.monotonic()
+    relay_obj.close()  # the thread holds the polling lock while herdr hangs
+    assert time.monotonic() - began < 2
+    # the second close (atexit) neither waits again nor reopens the window
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 30)
+    relay_obj.close()
+    assert time.monotonic() - began < 2
+    stuck.release.set()
+    thread.join(timeout=5)
+
+    # neither the halted thread nor a later poll sends the lines still queued
+    assert not thread.is_alive()
+    assert relay_obj.poll() == 0
+    assert [event["state"] for event in stuck.events] == ["working"]
+    assert not relay_obj.host_dir.exists()
+
+
 def test_close_before_prepare_is_harmless(tmp_path: Path) -> None:
     HerdrEventRelay(PANE, _Recorder(), agent="claude", root=tmp_path / "relay").close()
 
