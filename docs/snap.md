@@ -3,7 +3,8 @@
 The Snap recipe and release workflow are in this repository. Store publication
 is pending registration of `vibepod`, approval for classic confinement, and
 configuration of publisher credentials. The Store commands below apply once
-that setup is complete; use pip, Homebrew or conda-forge until then.
+that setup is complete; until then use one of the other
+[installation methods](quickstart.md#install): pip, uv, Homebrew, conda-forge or pixi.
 
 ## Install on Linux
 
