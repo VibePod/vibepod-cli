@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -349,6 +350,40 @@ def test_close_soft_fails_when_the_final_drain_fails(monkeypatch, tmp_path: Path
     monkeypatch.setattr(relay_obj, "_read_lines", _fail)
     relay_obj.close()
     assert not relay_obj.host_dir.exists()
+
+
+def test_close_is_bounded_when_herdr_does_not_answer(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.3)
+    answer = threading.Event()
+    sent: list[dict] = []
+
+    def _hung(event: dict) -> bool:
+        # herdr accepted the connection but never replies within the socket timeout
+        sent.append(event)
+        answer.wait(2)
+        return True
+
+    relay_obj = HerdrEventRelay(PANE, _hung, agent="claude", root=tmp_path / "r", interval=0.01)
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) * 20)
+    relay_obj.start()
+    thread = relay_obj._thread
+    assert thread is not None
+    for _ in range(200):
+        if sent:
+            break
+        threading.Event().wait(0.01)
+
+    started = time.monotonic()
+    relay_obj.close()
+    assert time.monotonic() - started < 1.5
+    assert not relay_obj.host_dir.exists()
+
+    answer.set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    # the rest of the queued batch is not forwarded once close() gave up
+    assert len(sent) == 1
 
 
 def test_close_before_prepare_is_harmless(tmp_path: Path) -> None:

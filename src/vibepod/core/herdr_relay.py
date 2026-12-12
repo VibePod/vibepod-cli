@@ -19,6 +19,7 @@ import shutil
 import stat
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,9 @@ MAX_FIELD_CHARS = 512
 MAX_READ_BYTES = 1024 * 1024
 # How many bounded polls the final drain on close may take before it gives up.
 MAX_DRAIN_POLLS = 16
+#: Seconds close() may spend stopping the thread and draining, in total, so an
+#: unresponsive herdr cannot hold up the end of a run.
+CLOSE_TIMEOUT = 5.0
 ALLOWED_STATES = frozenset({"working", "blocked", "idle"})
 REQUIRED_FIELDS = ("pane_id", "source", "agent", "state")
 OPTIONAL_FIELDS = ("display_agent", "agent_session_id")
@@ -203,6 +207,7 @@ class HerdrEventRelay:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._deadline: float | None = None
         self.forwarded = 0
         self.dropped = 0
         self.rejected = 0
@@ -234,18 +239,23 @@ class HerdrEventRelay:
         self._thread.start()
 
     def close(self) -> None:
+        # one deadline for the join and the drain; past it nothing more is forwarded
+        self._deadline = time.monotonic() + CLOSE_TIMEOUT
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=CLOSE_TIMEOUT)
             self._thread = None
             # lines written after the last tick still belong to this run; each poll is
             # bounded, so keep going until one reads nothing new
             for _ in range(MAX_DRAIN_POLLS):
                 before = self._offset
                 self._safe_poll()
-                if self._offset == before:
+                if self._offset == before or self._expired():
                     break
         shutil.rmtree(self.host_dir, ignore_errors=True)
+
+    def _expired(self) -> bool:
+        return self._deadline is not None and time.monotonic() >= self._deadline
 
     def _loop(self) -> None:
         while not self._stop.wait(self._interval):
@@ -258,10 +268,19 @@ class HerdrEventRelay:
             logger.debug("herdr relay: poll failed: %s", exc)
 
     def poll(self) -> int:
-        """Forward every complete new line; return how many were forwarded."""
-        with self._lock:
+        """Forward every complete new line; return how many were forwarded.
+
+        Once close() has run out of time, gives up waiting for the lock and
+        stops forwarding the rest of the batch.
+        """
+        wait = -1.0 if self._deadline is None else max(0.0, self._deadline - time.monotonic())
+        if not self._lock.acquire(timeout=wait):
+            return 0
+        try:
             forwarded = 0
             for line in self._read_lines():
+                if self._expired():
+                    break
                 event = validate_event(line, self.pane_id, self.agent)
                 if event is None:
                     self.dropped += 1
@@ -274,6 +293,8 @@ class HerdrEventRelay:
                     logger.debug("herdr relay: herdr rejected event %r", event)
             self.forwarded += forwarded
             return forwarded
+        finally:
+            self._lock.release()
 
     def _reset(self, identity: tuple[int, int] | None) -> None:
         self._identity = identity
