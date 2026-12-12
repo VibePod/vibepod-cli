@@ -1367,6 +1367,7 @@ def _run_in_herdr_pane(
     *,
     detach: bool = True,
     relay_root: Path | None = None,
+    extra_args: tuple[str, ...] = (),
 ) -> dict:
     """Invoke `vp run` as if inside a herdr pane, returning the wiring calls."""
     from vibepod.core.herdr_relay import HerdrEventRelay
@@ -1414,11 +1415,12 @@ def _run_in_herdr_pane(
     monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("claude", None))
     monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
 
-    args = ["run", "claude", "-w", str(workspace)]
+    args = ["run", "claude", "-w", str(workspace), *extra_args]
     if detach:
         args.append("--detach")
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
+    calls["output"] = " ".join(result.output.split())
     return calls
 
 
@@ -1511,6 +1513,50 @@ def test_run_relays_herdr_events_through_file_on_vm_backed_engine(
     # the relay stops (and its dir goes) before the agent is released
     assert calls["released_with_relay_dir"] is False
     assert list(relay_root.iterdir()) == []
+    assert "HERDR_PANE_ID is overridden" not in calls["output"]
+
+
+@pytest.mark.parametrize("override", ["pane-9", ""])
+def test_run_warns_when_a_pane_override_defeats_the_relay(
+    monkeypatch,
+    _tmp_config_root,
+    override: str,
+) -> None:
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _NoSocketMountManager()
+
+    calls = _run_in_herdr_pane(
+        monkeypatch,
+        workspace,
+        stub,
+        detach=False,
+        relay_root=_tmp_config_root / "relay",
+        extra_args=("-e", f"HERDR_PANE_ID={override}"),
+    )
+
+    assert stub.run_kwargs is not None
+    # the override still wins in the container, as on the socket path
+    assert stub.run_kwargs["env"]["HERDR_PANE_ID"] == override
+    assert f"HERDR_PANE_ID is overridden to '{override}'" in calls["output"]
+    assert "only forwards reports for this pane ('pane-1')" in calls["output"]
+
+
+def test_run_accepts_a_pane_override_matching_the_relay(monkeypatch, _tmp_config_root) -> None:
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+
+    calls = _run_in_herdr_pane(
+        monkeypatch,
+        workspace,
+        _NoSocketMountManager(),
+        detach=False,
+        relay_root=_tmp_config_root / "relay",
+        extra_args=("-e", "HERDR_PANE_ID=pane-1"),
+    )
+
+    assert calls["event_relay"] is calls["relays"][0]
+    assert "HERDR_PANE_ID is overridden" not in calls["output"]
 
 
 def test_run_mounts_herdr_socket_on_native_engine(monkeypatch, _tmp_config_root) -> None:

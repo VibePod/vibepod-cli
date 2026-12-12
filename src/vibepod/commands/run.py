@@ -1201,6 +1201,15 @@ def run(
         except OSError as exc:
             warning(f"herdr: could not create the events file relay: {exc}")
             herdr_relay = None
+    pane_override = merged_env.get("HERDR_PANE_ID")
+    if herdr_relay is not None and pane_override not in (None, herdr_relay.pane_id):
+        # the relay stays bound to the pane released at exit, so it cannot follow
+        # an override the reporters (config env or -e) will use
+        warning(
+            f"herdr: HERDR_PANE_ID is overridden to '{pane_override}', but the events "
+            f"file relay only forwards reports for this pane ('{herdr_relay.pane_id}'); "
+            "the agent's state will not reach herdr",
+        )
     herdr_volumes, herdr_env = _apply_herdr_if_enabled(
         selected_agent,
         config_dir,

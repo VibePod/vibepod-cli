@@ -53,7 +53,9 @@ forwarded only when it is a JSON object of at most 4 KB with the string
 fields `pane_id`, `source`, `agent` and `state` and, optionally,
 `display_agent` and `agent_session_id`. `pane_id` must be the run's own
 `HERDR_PANE_ID` and `state` one of `working`, `blocked` or `idle`. Anything
-else is dropped (logged at debug level).
+else is dropped (logged at debug level). That pane is the one `vp run` was
+started in: the relay does not follow a different `HERDR_PANE_ID` set with
+`-e` or in the agent's `env` config, and `vp run` warns when one is.
 
 `vp doctor herdr` shows which transport is in use, and
 `vp doctor herdr <agent>` replays a hook through it to check that events
