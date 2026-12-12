@@ -529,6 +529,8 @@ def _read_events(path: Path) -> list[dict]:
 
 def test_claude_hook_appends_to_events_file_without_socket(tmp_path: Path) -> None:
     _need_node()
+    if shutil.which("sh") is None:
+        pytest.skip("sh not available")
     config_dir = tmp_path / "cfg"
     config_dir.mkdir()
     herdr.sync_herdr_files("claude", config_dir, {})
