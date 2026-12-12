@@ -1503,7 +1503,9 @@ def run(
                 info(hint)
             _abort_remote_control_launch()
             raise typer.Exit(1) from exc
-        except KeyboardInterrupt as exc:
+        except (KeyboardInterrupt, EOFError) as exc:
+            # Ctrl-D at the pairing prompt ends like Ctrl-C: the container is
+            # already running and would otherwise be left without a client.
             info("Stopping container...")
             _abort_remote_control_launch()
             raise typer.Exit(130) from exc

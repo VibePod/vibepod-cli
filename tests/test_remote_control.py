@@ -244,6 +244,32 @@ def test_remote_control_failure_stops_the_container(
     assert "vp run codex login" in out
 
 
+def test_eof_at_the_pairing_prompt_stops_the_container(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: Path,
+) -> None:
+    container = _ExecContainer([(0, _ENABLED_OUTPUT), (0, _PAIR_OUTPUT)])
+    manager = _Manager(container)
+    _install(monkeypatch, manager)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+
+    def _eof(*args: object, **kwargs: object) -> str:
+        raise EOFError
+
+    monkeypatch.setattr(run_cmd.Prompt, "ask", _eof)
+    monkeypatch.setattr(
+        manager,
+        "attach_interactive",
+        lambda *a, **k: pytest.fail("must not attach after EOF at the prompt"),
+    )
+
+    with pytest.raises(typer.Exit) as exc:
+        run_cmd.run(agent="codex", workspace=workspace, pair=True)
+
+    assert exc.value.exit_code == 130
+    assert container.stopped
+
+
 @pytest.mark.parametrize(
     ("agent", "expected"),
     [
