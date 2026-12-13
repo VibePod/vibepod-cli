@@ -17,10 +17,11 @@ import os
 import re
 import secrets
 import shutil
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, get_args
+from typing import BinaryIO, Literal, get_args
 
 Category = Literal[
     "settings",
@@ -624,37 +625,101 @@ def apply_import(plan: ImportPlan, *, force: bool) -> ImportResult:
     return ImportResult(copied, failed)
 
 
+#: Planning skips symlinks, and opening without following them keeps a file
+#: swapped for one afterwards (the source agent dir is container-writable too)
+#: from copying the host file it points at.
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+#: Where the platform can, the destination is written through directory file
+#: descriptors opened without following symlinks, so a directory swapped for a
+#: symlink after the path checks cannot redirect the write.
+# os.replace is missing from os.supports_dir_fd, but it uses renameat like os.rename.
+_DIR_FD_WRITES = (
+    bool(_O_NOFOLLOW) and {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd
+)
+
+
 def _copy_file(planned: PlannedFile, dest_root: Path) -> None:
     if _has_symlink_component(planned.dest, dest_root):
         raise OSError(f"{planned.dest}: {_DEST_SYMLINK_REASON}")
     credential = planned.category == "credentials"
-    parent = planned.dest.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if _has_symlink_component(parent, dest_root):
-        raise OSError(f"{planned.dest}: {_DEST_SYMLINK_REASON}")
-    if credential:
-        parent.chmod(CREDENTIAL_DIR_MODE)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    flags |= getattr(os, "O_BINARY", 0)
-    temp = parent / f".{planned.dest.name}.vp-import-{secrets.token_hex(4)}"
-    with planned.source.open("rb") as src:
+    src_fd = os.open(planned.source, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
+    with os.fdopen(src_fd, "rb") as src:
+        src_mode = os.fstat(src_fd).st_mode
+        if not stat.S_ISREG(src_mode):
+            raise OSError(f"{planned.source}: not a regular file, not copied")
         # Hooks and skill helpers are run directly, so their execute bits are
         # kept; everything else gets the umask's default file mode.
-        mode = (
-            CREDENTIAL_FILE_MODE
-            if credential
-            else 0o666 | (os.fstat(src.fileno()).st_mode & _EXECUTE_BITS)
-        )
-        fd = os.open(temp, flags, mode)
+        mode = CREDENTIAL_FILE_MODE if credential else 0o666 | (src_mode & _EXECUTE_BITS)
+        if _DIR_FD_WRITES:
+            _write_below(dest_root, planned.dest, src, mode, credential)
+        else:
+            _write_by_path(dest_root, planned.dest, src, mode, credential)
+
+
+def _write_below(dest_root: Path, dest: Path, src: BinaryIO, mode: int, credential: bool) -> None:
+    """Write *src* to *dest* via directory descriptors, refusing symlinked components."""
+    dest_root.mkdir(parents=True, exist_ok=True)
+    dir_fd = os.open(dest_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in dest.parent.relative_to(dest_root).parts:
+            try:
+                os.mkdir(part, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | _O_NOFOLLOW, dir_fd=dir_fd)
+            except OSError as exc:
+                raise OSError(f"{dest}: {_DEST_SYMLINK_REASON}") from exc
+            os.close(dir_fd)
+            dir_fd = child
+        if credential:
+            os.fchmod(dir_fd, CREDENTIAL_DIR_MODE)
+        temp = f".{dest.name}.vp-import-{secrets.token_hex(4)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
+        fd = os.open(temp, flags, mode, dir_fd=dir_fd)
         try:
             with os.fdopen(fd, "wb") as out:
                 shutil.copyfileobj(src, out)
-            if credential:
-                temp.chmod(CREDENTIAL_FILE_MODE)
-            os.replace(temp, planned.dest)
+                if credential:
+                    os.fchmod(out.fileno(), CREDENTIAL_FILE_MODE)
+            os.replace(temp, dest.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except BaseException:
-            temp.unlink(missing_ok=True)
+            try:
+                os.unlink(temp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
             raise
+    finally:
+        os.close(dir_fd)
+
+
+def _write_by_path(
+    dest_root: Path,
+    dest: Path,
+    src: BinaryIO,
+    mode: int,
+    credential: bool,
+) -> None:
+    """Write *src* to *dest* by path, checking for symlinked components first."""
+    parent = dest.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if _has_symlink_component(parent, dest_root):
+        raise OSError(f"{dest}: {_DEST_SYMLINK_REASON}")
+    if credential:
+        parent.chmod(CREDENTIAL_DIR_MODE)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
+    temp = parent / f".{dest.name}.vp-import-{secrets.token_hex(4)}"
+    fd = os.open(temp, flags, mode)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(src, out)
+        if credential:
+            temp.chmod(CREDENTIAL_FILE_MODE)
+        os.replace(temp, dest)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def _unclassified(
