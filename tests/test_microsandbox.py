@@ -775,6 +775,8 @@ def stop(signum, frame):
     marker.write_text(signal.Signals(signum).name)
     sys.exit(7)
 signal.signal(signal.SIGTERM, stop)
+if hasattr(signal, "SIGHUP"):
+    signal.signal(signal.SIGHUP, stop)
 marker.with_suffix(".ready").write_text("ready")
 time.sleep(float(sys.argv[2]))
 """
@@ -810,15 +812,22 @@ def test_run_foreground_passes_sigterm_on_and_waits(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="needs SIGHUP")
-def test_run_foreground_keeps_waiting_on_sighup(tmp_path: Path) -> None:
-    """A hangup reaches msb from the terminal; vp itself must survive it to clean up."""
+def test_run_foreground_passes_sighup_on_and_waits(tmp_path: Path) -> None:
+    """A hangup that reaches only vp (the session leader) still stops msb, and vp waits."""
     marker = tmp_path / "signal"
     previous = signal.getsignal(signal.SIGHUP)
     thread = _signal_self_when_ready(marker, signal.SIGHUP)
 
-    code = msb.run_foreground([sys.executable, "-c", _SIGNAL_CHILD, str(marker), "0.5"])
+    code = msb.run_foreground([sys.executable, "-c", _SIGNAL_CHILD, str(marker), "30"])
     thread.join()
 
-    assert code == 0
-    assert not marker.exists()
+    assert code == 7
+    assert marker.read_text() == "SIGHUP"
     assert signal.getsignal(signal.SIGHUP) == previous
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal exit status")
+def test_run_foreground_reports_a_signal_death_like_a_shell() -> None:
+    script = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+
+    assert msb.run_foreground([sys.executable, "-c", script]) == 128 + signal.SIGTERM

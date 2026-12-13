@@ -340,13 +340,15 @@ def build_run_argv(
 
 
 def run_foreground(argv: list[str]) -> int:
-    """Run msb attached to this terminal and return its exit code.
+    """Run msb attached to this terminal and return its exit code as a shell reports it.
 
-    msb shares the terminal's process group, so it receives Ctrl+C and a
-    terminal hangup (SIGHUP) itself and shuts the sandbox down; VibePod only
-    waits for it to finish. A SIGTERM sent to VibePod alone is passed on to msb.
-    VibePod keeps waiting in every case, so the caller's cleanup (the runtime
-    config file with credentials, a named sandbox) runs once msb has exited.
+    msb shares the terminal's process group, so it receives Ctrl+C itself and
+    shuts the sandbox down; VibePod only waits for it to finish. A SIGTERM or
+    SIGHUP sent to VibePod is passed on to msb: a hangup reaches only the session
+    leader, which is VibePod itself under ``ssh -t host vp run`` or in a tmux
+    window. VibePod keeps waiting in every case, so the caller's cleanup (the
+    runtime config file with credentials, a named sandbox) runs once msb has
+    exited. An msb killed by signal N is reported as 128+N.
     """
     try:
         process = subprocess.Popen(argv)
@@ -363,7 +365,7 @@ def run_foreground(argv: list[str]) -> int:
 
     handlers: dict[int, Any] = {signal.SIGTERM: _forward}
     if hasattr(signal, "SIGHUP"):
-        handlers[signal.SIGHUP] = signal.SIG_IGN
+        handlers[signal.SIGHUP] = _forward
     previous: dict[int, Any] = {}
     try:
         for signum, handler in handlers.items():
@@ -373,9 +375,10 @@ def run_foreground(argv: list[str]) -> int:
     try:
         while True:
             try:
-                return process.wait()
+                code = process.wait()
             except KeyboardInterrupt:
                 continue
+            return 128 - code if code < 0 else code
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
