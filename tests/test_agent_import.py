@@ -637,6 +637,23 @@ def test_source_swapped_for_a_symlink_after_planning_is_not_copied(tmp_path: Pat
     assert not (dest / "settings.json").exists()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_source_swapped_for_a_fifo_after_planning_is_not_copied(tmp_path: Path) -> None:
+    """A pipe planted after planning is refused without blocking on the open."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    source = home / ".claude" / "settings.json"
+    _write(source, "{}")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    source.unlink()
+    os.mkfifo(source)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    assert result.failed == [(source, f"{source}: not a regular file, not copied")]
+    assert not (dest / "settings.json").exists()
+
+
 @pytest.mark.skipif(
     not agent_import._DIR_FD_WRITES,
     reason="needs O_NOFOLLOW and dir_fd support",

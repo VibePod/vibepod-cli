@@ -629,6 +629,9 @@ def apply_import(plan: ImportPlan, *, force: bool) -> ImportResult:
 #: swapped for one afterwards (the source agent dir is container-writable too)
 #: from copying the host file it points at.
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+#: Opening a pipe swapped in for a source would block until a writer appears;
+#: non-blocking, the open returns and the regular-file check refuses it.
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
 #: Where the platform can, the destination is written through directory file
 #: descriptors opened without following symlinks, so a directory swapped for a
@@ -643,11 +646,13 @@ def _copy_file(planned: PlannedFile, dest_root: Path) -> None:
     if _has_symlink_component(planned.dest, dest_root):
         raise OSError(f"{planned.dest}: {_DEST_SYMLINK_REASON}")
     credential = planned.category == "credentials"
-    src_fd = os.open(planned.source, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
+    src_fd = os.open(planned.source, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
     with os.fdopen(src_fd, "rb") as src:
         src_mode = os.fstat(src_fd).st_mode
         if not stat.S_ISREG(src_mode):
             raise OSError(f"{planned.source}: not a regular file, not copied")
+        if _O_NONBLOCK:
+            os.set_blocking(src_fd, True)
         # Hooks and skill helpers are run directly, so their execute bits are
         # kept; everything else gets the umask's default file mode.
         mode = CREDENTIAL_FILE_MODE if credential else 0o666 | (src_mode & _EXECUTE_BITS)
