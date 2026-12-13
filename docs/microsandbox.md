@@ -146,6 +146,12 @@ These need Docker and are rejected, or skipped, with the microsandbox runtime:
 | Session logging and herdr wiring         | Skipped                                     |
 | `vp list`, `vp stop`, `vp attach`        | Docker only; use `msb ls/stop/attach`        |
 
+Without the proxy, the agent's network traffic is neither filtered nor
+recorded: proxy filter rules and the traffic dashboard don't apply to a
+microVM. The microVM isolates the kernel, not the files: the workspace and the
+agent's config directory, credentials included, are mounted read-write as they
+are with Docker.
+
 `host.docker.internal` is not mapped inside microVMs. To reach a model
 server on the host, see microsandbox's
 [network profiles](https://docs.microsandbox.dev/networking/overview)
