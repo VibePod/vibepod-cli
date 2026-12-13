@@ -658,6 +658,53 @@ def test_source_swapped_for_a_fifo_after_planning_is_not_copied(tmp_path: Path) 
     not agent_import._DIR_FD_WRITES,
     reason="needs O_NOFOLLOW and dir_fd support",
 )
+def test_source_directory_swapped_for_a_symlink_after_planning_is_not_copied(
+    tmp_path: Path,
+) -> None:
+    """A source directory replaced by a symlink after planning is not followed."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    planted = home / ".claude" / "commands" / "x"
+    _write(planted / "id_ed25519", "planted")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES | {"credentials"})
+    assert [f.source for f in plan.files] == [planted / "id_ed25519"]
+    secrets_dir = tmp_path / "ssh"
+    _write(secrets_dir / "id_ed25519", "host private key")
+    (planted / "id_ed25519").unlink()
+    planted.rmdir()
+    planted.symlink_to(secrets_dir, target_is_directory=True)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    source = planted / "id_ed25519"
+    assert result.failed == [(source, f"{source}: source path contains a symlink, not copied")]
+    assert not (dest / "commands" / "x" / "id_ed25519").exists()
+
+
+@pytest.mark.skipif(
+    not agent_import._DIR_FD_WRITES,
+    reason="needs O_NOFOLLOW and dir_fd support",
+)
+def test_destination_directory_that_is_a_file_keeps_its_error(tmp_path: Path) -> None:
+    """Only a symlink is reported as one; a file in the way gets its own error."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".claude" / "commands" / "ship.md", "body")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    _write(dest / "commands", "not a directory")
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    message = result.failed[0][1]
+    assert "symlink" not in message
+    assert str(dest / "commands" / "ship.md") in message
+    assert (dest / "commands").read_text() == "not a directory"
+
+
+@pytest.mark.skipif(
+    not agent_import._DIR_FD_WRITES,
+    reason="needs O_NOFOLLOW and dir_fd support",
+)
 def test_destination_directory_swapped_after_the_checks_is_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
