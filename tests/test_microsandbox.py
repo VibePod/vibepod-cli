@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import sys
+import threading
 import types
 from pathlib import Path
 from typing import Any
@@ -764,3 +766,59 @@ def test_doctor_rejects_sizes_msb_rejects(fake_msb, project: Path, value) -> Non
     result = runner.invoke(app, ["doctor", "microsandbox"])
     assert result.exit_code == 1
     assert "microsandbox.memory" in result.output
+
+
+_SIGNAL_CHILD = """
+import pathlib, signal, sys, time
+marker = pathlib.Path(sys.argv[1])
+def stop(signum, frame):
+    marker.write_text(signal.Signals(signum).name)
+    sys.exit(7)
+signal.signal(signal.SIGTERM, stop)
+marker.with_suffix(".ready").write_text("ready")
+time.sleep(float(sys.argv[2]))
+"""
+
+
+def _signal_self_when_ready(marker: Path, signum: int) -> threading.Thread:
+    def _send() -> None:
+        ready = marker.with_suffix(".ready")
+        for _ in range(500):
+            if ready.exists():
+                os.kill(os.getpid(), signum)
+                return
+            threading.Event().wait(0.01)
+
+    thread = threading.Thread(target=_send)
+    thread.start()
+    return thread
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_run_foreground_passes_sigterm_on_and_waits(tmp_path: Path) -> None:
+    """`kill` on vp stops msb through its own shutdown, and vp waits for it."""
+    marker = tmp_path / "signal"
+    previous = signal.getsignal(signal.SIGTERM)
+    thread = _signal_self_when_ready(marker, signal.SIGTERM)
+
+    code = msb.run_foreground([sys.executable, "-c", _SIGNAL_CHILD, str(marker), "30"])
+    thread.join()
+
+    assert code == 7
+    assert marker.read_text() == "SIGTERM"
+    assert signal.getsignal(signal.SIGTERM) == previous
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="needs SIGHUP")
+def test_run_foreground_keeps_waiting_on_sighup(tmp_path: Path) -> None:
+    """A hangup reaches msb from the terminal; vp itself must survive it to clean up."""
+    marker = tmp_path / "signal"
+    previous = signal.getsignal(signal.SIGHUP)
+    thread = _signal_self_when_ready(marker, signal.SIGHUP)
+
+    code = msb.run_foreground([sys.executable, "-c", _SIGNAL_CHILD, str(marker), "0.5"])
+    thread.join()
+
+    assert code == 0
+    assert not marker.exists()
+    assert signal.getsignal(signal.SIGHUP) == previous

@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -341,18 +342,43 @@ def build_run_argv(
 def run_foreground(argv: list[str]) -> int:
     """Run msb attached to this terminal and return its exit code.
 
-    msb shares the terminal's process group, so it receives Ctrl+C itself and
-    shuts the sandbox down; VibePod only waits for it to finish.
+    msb shares the terminal's process group, so it receives Ctrl+C and a
+    terminal hangup (SIGHUP) itself and shuts the sandbox down; VibePod only
+    waits for it to finish. A SIGTERM sent to VibePod alone is passed on to msb.
+    VibePod keeps waiting in every case, so the caller's cleanup (the runtime
+    config file with credentials, a named sandbox) runs once msb has exited.
     """
     try:
         process = subprocess.Popen(argv)
     except OSError as exc:
         raise MicrosandboxError(f"Failed to start microsandbox: {exc}") from exc
-    while True:
-        try:
-            return process.wait()
-        except KeyboardInterrupt:
-            continue
+
+    def _forward(signum: int, frame: Any) -> None:
+        del frame
+        if process.poll() is None:
+            try:
+                process.send_signal(signum)
+            except OSError:
+                pass
+
+    handlers: dict[int, Any] = {signal.SIGTERM: _forward}
+    if hasattr(signal, "SIGHUP"):
+        handlers[signal.SIGHUP] = signal.SIG_IGN
+    previous: dict[int, Any] = {}
+    try:
+        for signum, handler in handlers.items():
+            previous[signum] = signal.signal(signum, handler)
+    except ValueError:  # not in the main thread
+        pass
+    try:
+        while True:
+            try:
+                return process.wait()
+            except KeyboardInterrupt:
+                continue
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def pull_image(binary: str, image: str) -> None:
