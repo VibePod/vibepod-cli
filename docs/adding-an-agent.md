@@ -62,8 +62,8 @@ Every image follows the same rules, so the CLI can treat them alike:
   reach the agent intact.
 - Keep the directory that holds credentials private (`chmod 700`).
 - With the proxy enabled (the default), VibePod sets `HTTP_PROXY`,
-  `HTTPS_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`
-  and `CURL_CA_BUNDLE`. An agent that reads none of the CA variables needs the
+  `HTTPS_PROXY` and `NO_PROXY` (in both upper and lower case), `SSL_CERT_FILE`,
+  `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`. An agent that reads none of the CA variables needs the
   proxy CA appended to the system bundle; `setup_proxy_ca` in
   `docker/claude/entrypoint.sh` shows how.
 

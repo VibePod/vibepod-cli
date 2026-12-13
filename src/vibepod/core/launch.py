@@ -843,6 +843,12 @@ def apply_proxy_env(merged_env: dict[str, str], policy_id: str) -> None:
     Both cased forms of the proxy variables are inspected: ``http_proxy`` and
     friends are honored by curl/git/requests, so an override there bypasses the
     per-container filter just as ``HTTP_PROXY`` would.
+
+    Both cased forms are also set. curl ignores an uppercase ``HTTP_PROXY`` and
+    wget reads only the lowercase names, so with the uppercase ones alone their
+    plain-http requests would skip the proxy. A lowercase variable that is not
+    set explicitly takes the value of its uppercase counterpart, so an explicit
+    ``-e HTTP_PROXY=...`` or ``-e NO_PROXY=...`` applies to both forms.
     """
     from vibepod.core.proxy_identity import identified_proxy_url
 
@@ -855,6 +861,8 @@ def apply_proxy_env(merged_env: dict[str, str], policy_id: str) -> None:
             "VibePod proxy; this launch may bypass its per-container filter policy.",
         )
     merged_env.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+        merged_env.setdefault(key.lower(), merged_env[key])
     for key in ("NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "CURL_CA_BUNDLE"):
         merged_env.setdefault(key, _PROXY_CA_PATH)
 
