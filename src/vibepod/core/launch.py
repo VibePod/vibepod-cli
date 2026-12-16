@@ -18,6 +18,7 @@ from typing import Any
 
 import typer
 from docker.utils.ports import build_port_bindings
+from rich.markup import escape
 
 from vibepod.core import overlay
 from vibepod.core.config import get_config_root, load_project_config
@@ -871,6 +872,70 @@ def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool
             os.unlink(tmp_name)
         raise
     return public_dir, True
+
+
+# Everything mitmproxy keeps of its CA; removing these makes it create a new one.
+PROXY_CA_FILES = (
+    "mitmproxy-ca.pem",
+    "mitmproxy-ca.p12",
+    "mitmproxy-ca-cert.pem",
+    "mitmproxy-ca-cert.cer",
+    "mitmproxy-ca-cert.p12",
+    "mitmproxy-dhparam.pem",
+)
+_PROXY_CA_CHECKED_MARKER = ".vibepod-ca-checked"
+
+
+def take_proxy_ca_exposure_notice(ca_dir: Path) -> bool:
+    """Return True the first time a CA from before cert-only mounts is seen.
+
+    Earlier VibePod versions mounted *ca_dir*, private key included, into agent
+    containers. A CA found there without the marker file dates from then; a CA
+    dir seen without a CA gets the marker before the proxy creates one, so a
+    CA made since never triggers the notice. Either way the marker is written,
+    so the notice shows once; if it cannot be written, the notice repeats.
+    """
+    marker = ca_dir / _PROXY_CA_CHECKED_MARKER
+    if marker.exists():
+        return False
+    exposed = (ca_dir / "mitmproxy-ca.pem").exists()
+    try:
+        ca_dir.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        # Without the marker the notice repeats, which beats never showing it.
+        return exposed
+    return exposed
+
+
+def warn_if_proxy_ca_exposed(ca_dir: Path) -> None:
+    """Print the one-time notice of :func:`take_proxy_ca_exposure_notice`."""
+    if take_proxy_ca_exposure_notice(ca_dir):
+        warning(
+            f"The proxy CA in {escape(str(ca_dir))} was created by an earlier VibePod "
+            "version, which also mounted its private key into agent containers. Run "
+            "'vp proxy rotate-ca' while no agents are running to replace it.",
+        )
+
+
+def remove_proxy_ca(ca_dir: Path) -> list[Path]:
+    """Delete the proxy CA and the agents' copy of its certificate.
+
+    The proxy creates a new CA when it starts next. Return the files removed.
+    """
+    removed: list[Path] = []
+    for path in (
+        *(ca_dir / name for name in PROXY_CA_FILES),
+        public_proxy_ca_dir() / PROXY_CA_FILENAME,
+    ):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    (ca_dir / _PROXY_CA_CHECKED_MARKER).touch()
+    return removed
 
 
 def materialize_launch_policy(

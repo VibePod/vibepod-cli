@@ -66,6 +66,7 @@ from vibepod.core.launch import (
     strict_network_requested,
     terminal_env_defaults,
     update_container_mapping,
+    warn_if_proxy_ca_exposed,
 )
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import prepare_launch
@@ -871,6 +872,7 @@ def launch_task(
             )
 
             actual_ca_dir = proxy_ca_dir or proxy_db_path.parent / "mitmproxy"
+            warn_if_proxy_ca_exposed(actual_ca_dir)
             try:
                 provision_proxy(
                     manager,

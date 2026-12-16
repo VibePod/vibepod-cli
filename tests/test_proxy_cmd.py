@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import typer
+
 from vibepod.commands import proxy as proxy_cmd
+from vibepod.core import launch
 
 
 class _FakeContainer:
@@ -103,3 +110,132 @@ def test_proxy_start_validates_new_image_before_removing_running_proxy(monkeypat
         "container.remove",
         "ensure_proxy",
     ]
+
+
+class _RotateManager(_FakeManager):
+    """Proxy manager whose proxy writes a new CA when it starts, as mitmproxy does."""
+
+    def __init__(self, events: list[str], ca_dir, agents: list[str], stopped=()) -> None:
+        super().__init__(events, updated=False)
+        self._ca_dir = ca_dir
+        self._agents = agents
+        self._stopped = stopped
+
+    def list_managed(self, all_containers: bool = False):
+        labels = {"vibepod.managed": "true", "vibepod.agent": "x"}
+        containers = [
+            SimpleNamespace(name=name, labels=labels, status="running", attrs={"Mounts": []})
+            for name in self._agents
+        ]
+        if all_containers:
+            containers += [
+                SimpleNamespace(
+                    name=name,
+                    labels=labels,
+                    status="exited",
+                    attrs={"Mounts": [{"Source": str(source), "Destination": "/x"}]},
+                )
+                for name, source in self._stopped
+            ]
+        proxy = SimpleNamespace(
+            name="vibepod-proxy",
+            labels={"vibepod.managed": "true", "vibepod.role": "proxy"},
+        )
+        return [*containers, proxy]
+
+    def ensure_proxy(self, **kwargs) -> None:
+        self._events.append("ensure_proxy")
+        self._ca_dir.mkdir(parents=True, exist_ok=True)
+        (self._ca_dir / "mitmproxy-ca-cert.pem").write_bytes(NEW_CERT)
+
+
+OLD_CERT = b"-----BEGIN CERTIFICATE-----\nold\n-----END CERTIFICATE-----\n"
+NEW_CERT = b"-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n"
+
+
+def _rotate_setup(monkeypatch, tmp_path: Path, agents: list[str], stopped=()):
+    events: list[str] = []
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(b"key" + OLD_CERT)
+    (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(OLD_CERT)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    config = {
+        "auto_clean": False,
+        "proxy": {"ca_dir": str(ca_dir), "db_path": str(tmp_path / "proxy" / "proxy.db")},
+    }
+    _patch_common(monkeypatch, events, config)
+    monkeypatch.setattr(
+        proxy_cmd,
+        "DockerManager",
+        lambda: _RotateManager(events, ca_dir, agents, stopped),
+    )
+    return events, ca_dir
+
+
+def test_rotate_ca_replaces_the_ca_and_restarts_the_proxy(monkeypatch, tmp_path: Path) -> None:
+    events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=[])
+
+    proxy_cmd.proxy_rotate_ca(yes=True)
+
+    assert events.index("container.remove") < events.index("ensure_proxy")
+    assert not (ca_dir / "mitmproxy-ca.pem").exists()
+    public = tmp_path / "config" / "proxy" / "mitmproxy-public" / "mitmproxy-ca-cert.pem"
+    assert public.read_bytes() == NEW_CERT
+
+
+def test_rotate_ca_refuses_while_agents_run(monkeypatch, tmp_path: Path, capsys) -> None:
+    events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=["vibepod-claude-1"])
+
+    with pytest.raises(typer.Exit) as exc_info:
+        proxy_cmd.proxy_rotate_ca(yes=True)
+
+    assert exc_info.value.exit_code == 1
+    assert "vibepod-claude-1" in capsys.readouterr().out
+    assert "container.remove" not in events
+    assert (ca_dir / "mitmproxy-ca.pem").exists()
+
+
+def test_rotate_ca_asks_first(monkeypatch, tmp_path: Path) -> None:
+    events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=[])
+    monkeypatch.setattr(proxy_cmd.typer, "confirm", _decline)
+
+    with pytest.raises(typer.Abort):
+        proxy_cmd.proxy_rotate_ca(yes=False)
+
+    assert "container.remove" not in events
+    assert (ca_dir / "mitmproxy-ca.pem").exists()
+
+
+def _decline(*args, abort: bool = False, **kwargs) -> bool:
+    if abort:
+        raise typer.Abort()
+    return False
+
+
+def test_rotate_ca_names_stopped_containers_that_mount_the_ca_dir(
+    monkeypatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    stopped = [("vibepod-task-old", ca_dir), ("vibepod-task-new", tmp_path / "config")]
+    _rotate_setup(monkeypatch, tmp_path, agents=[], stopped=stopped)
+
+    proxy_cmd.proxy_rotate_ca(yes=True)
+
+    out = capsys.readouterr().out
+    assert "docker rm vibepod-task-old" in out
+    assert "vibepod-task-new" not in out
+
+
+def test_proxy_start_marks_the_ca_it_creates(monkeypatch, tmp_path: Path, capsys) -> None:
+    """`vp run` after `vp proxy start` on a fresh install must not call the CA old."""
+    events: list[str] = []
+    ca_dir = tmp_path / "ca"
+    _patch_common(monkeypatch, events, {"auto_clean": False, "proxy": {"ca_dir": str(ca_dir)}})
+
+    proxy_cmd.proxy_start()
+    (ca_dir / "mitmproxy-ca.pem").write_text("key")
+
+    assert not launch.take_proxy_ca_exposure_notice(ca_dir)

@@ -503,6 +503,18 @@ every other agent container trusts. When the proxy has not written its
 certificate yet, VibePod waits up to ten seconds and then starts the container
 with a warning; it will not trust the proxy until it is started again.
 
+VibePod versions before this change mounted the whole CA dir, key included.
+The first agent launch after the upgrade warns once if your CA dates from then.
+To replace it, stop all agents and run:
+
+```bash
+vp proxy rotate-ca
+```
+
+It removes the proxy container and the CA files, starts the proxy again, which
+creates a new CA, and publishes the new certificate. It refuses to run while
+agents are running, since they trust only the old CA.
+
 [Strict network mode](#strict-network-mode), on by default, needs the proxy, so
 turn both off together. To disable the proxy globally:
 

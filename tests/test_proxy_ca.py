@@ -126,3 +126,58 @@ def test_publish_reports_a_missing_certificate(tmp_path: Path, cert: bytes | Non
     assert not published
     assert public_dir.is_dir()
     assert list(public_dir.iterdir()) == []
+
+
+def test_exposure_notice_shows_once_for_a_ca_from_before(tmp_path: Path, capsys) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+
+    launch.warn_if_proxy_ca_exposed(ca_dir)
+    launch.warn_if_proxy_ca_exposed(ca_dir)
+
+    out = capsys.readouterr().out
+    assert out.count("vp proxy rotate-ca") == 1
+    assert "earlier VibePod" in out
+
+
+def test_exposure_notice_skips_a_ca_created_since(tmp_path: Path) -> None:
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+
+    assert not launch.take_proxy_ca_exposure_notice(ca_dir)
+    # The proxy creates its CA after the check, under cert-only mounts.
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(KEY + CERT)
+
+    assert not launch.take_proxy_ca_exposure_notice(ca_dir)
+
+
+def test_remove_proxy_ca_keeps_unrelated_files(tmp_path: Path) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+    (ca_dir / "config.yaml").write_text("ssl_insecure: false\n")
+    public_dir, _ = publish_proxy_ca(ca_dir)
+
+    removed = launch.remove_proxy_ca(ca_dir)
+
+    assert {path.name for path in removed} == {
+        "mitmproxy-ca.pem",
+        "mitmproxy-ca.p12",
+        PROXY_CA_FILENAME,
+    }
+    assert not (public_dir / PROXY_CA_FILENAME).exists()
+    assert (ca_dir / "config.yaml").exists()
+    # The CA the proxy creates next is new, so it gets no notice.
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(KEY + CERT)
+    assert not launch.take_proxy_ca_exposure_notice(ca_dir)
+
+
+def test_exposure_notice_repeats_when_the_marker_cannot_be_written(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+
+    def _read_only(self, *args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "touch", _read_only)
+
+    assert launch.take_proxy_ca_exposure_notice(ca_dir)
+    assert launch.take_proxy_ca_exposure_notice(ca_dir)

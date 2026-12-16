@@ -119,9 +119,7 @@ from vibepod.core.launch import (
 from vibepod.core.launch import (
     publish_port_bindings as _publish_port_bindings,
 )
-from vibepod.core.launch import (
-    publish_proxy_ca as _publish_proxy_ca,
-)
+from vibepod.core.launch import publish_proxy_ca as _publish_proxy_ca
 from vibepod.core.launch import (
     read_claude_stored_token as _read_claude_stored_token,
 )
@@ -134,6 +132,7 @@ from vibepod.core.launch import (
 from vibepod.core.launch import (
     update_container_mapping as _update_container_mapping,
 )
+from vibepod.core.launch import warn_if_proxy_ca_exposed as _warn_if_proxy_ca_exposed
 from vibepod.core.launch import (
     write_claude_stored_token as _write_claude_stored_token,
 )
@@ -1246,12 +1245,14 @@ def run(
             .resolve()
         )
 
+        actual_ca_dir = proxy_ca_dir or proxy_db_path.parent / "mitmproxy"
+        _warn_if_proxy_ca_exposed(actual_ca_dir)
         try:
             _provision_proxy(
                 manager,
                 image=proxy_image,
                 db_path=proxy_db_path,
-                ca_dir=proxy_ca_dir or proxy_db_path.parent / "mitmproxy",
+                ca_dir=actual_ca_dir,
                 network=network_name,
                 auto_clean=bool(config.get("auto_clean", True)),
                 strict=strict,

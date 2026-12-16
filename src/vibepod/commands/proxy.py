@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING
+from vibepod.core import launch
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager
 from vibepod.core.launch import provision_proxy, strict_network_requested
@@ -244,6 +247,21 @@ def deny_remove(
     _list_remove("deny", host, profile)
 
 
+def _proxy_paths(config: dict[str, Any]) -> tuple[Path, Path]:
+    """Return the proxy's database path and CA dir, as agent launches resolve them."""
+    proxy_cfg = config.get("proxy", {})
+    db_path = (
+        Path(str(proxy_cfg.get("db_path", "~/.config/vibepod/proxy/proxy.db")))
+        .expanduser()
+        .resolve()
+    )
+    ca_dir_value = str(proxy_cfg.get("ca_dir", "")).strip()
+    ca_dir = (
+        Path(ca_dir_value).expanduser().resolve() if ca_dir_value else db_path.parent / "mitmproxy"
+    )
+    return db_path, ca_dir
+
+
 @app.command("start")
 def proxy_start() -> None:
     """Start the proxy container."""
@@ -262,6 +280,9 @@ def proxy_start() -> None:
         .resolve()
     )
     network_name = str(config.get("network", "vibepod-network"))
+    # Marks a CA the proxy is about to create, so `vp run` never mistakes it
+    # for one from before certificate-only mounts.
+    launch.warn_if_proxy_ca_exposed(ca_dir)
 
     try:
         manager = DockerManager()
@@ -292,6 +313,94 @@ def proxy_start() -> None:
         error(str(exc))
         raise typer.Exit(1) from exc
     success("Proxy is running")
+
+
+def _mounts(container: Any, directory: Path) -> bool:
+    """True if *container* bind-mounts *directory* itself."""
+    mounts = (getattr(container, "attrs", None) or {}).get("Mounts") or []
+    wanted = os.path.normpath(str(directory))
+    return any(
+        isinstance(mount, dict) and os.path.normpath(str(mount.get("Source") or "")) == wanted
+        for mount in mounts
+    )
+
+
+@app.command("rotate-ca")
+def proxy_rotate_ca(
+    yes: Annotated[bool, typer.Option("-y", "--yes", help="Do not ask for confirmation")] = False,
+) -> None:
+    """Replace the proxy CA with a new one.
+
+    Agents started afterwards trust only the new CA. Earlier VibePod versions
+    mounted the CA private key into agent containers; rotating retires a key
+    that an agent may have copied.
+    """
+    _, ca_dir = _proxy_paths(get_config())
+    try:
+        manager = DockerManager()
+    except DockerClientError as exc:
+        error(str(exc))
+        raise typer.Exit(EXIT_DOCKER_NOT_RUNNING) from exc
+
+    try:
+        agents = [
+            container
+            for container in manager.list_managed(all_containers=True)
+            if (getattr(container, "labels", None) or {}).get("vibepod.agent")
+        ]
+    except DockerClientError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+    running = sorted(str(c.name) for c in agents if getattr(c, "status", "") == "running")
+    if running:
+        error(
+            f"Agents are running and trust the current CA: {escape(', '.join(running))}. "
+            "Stop them first (vp stop --all).",
+        )
+        raise typer.Exit(1)
+    # Containers from before certificate-only mounts bind the whole CA dir,
+    # so restarting one with `docker start` would show it the new key too.
+    mounting = sorted(str(c.name) for c in agents if _mounts(c, ca_dir))
+    if mounting:
+        warning(
+            f"These stopped containers mount the whole CA folder, new key included: "
+            f"{escape(', '.join(mounting))}. Remove them with `docker rm "
+            f"{escape(' '.join(mounting))}` rather than starting them again.",
+        )
+
+    if not yes:
+        typer.confirm(
+            f"Replace the proxy CA in {ca_dir}? Agents started afterwards trust only the new one.",
+            abort=True,
+        )
+
+    existing = manager.find_proxy()
+    if existing:
+        try:
+            manager.remove_proxy(existing)
+        except DockerClientError as exc:
+            error(str(exc))
+            raise typer.Exit(1) from exc
+    try:
+        removed = launch.remove_proxy_ca(ca_dir)
+    except OSError as exc:
+        error(f"Could not remove the proxy CA: {exc}")
+        raise typer.Exit(1) from exc
+    info(f"Removed {len(removed)} CA file(s) from {escape(str(ca_dir))}")
+
+    proxy_start()
+    try:
+        _, published = launch.publish_proxy_ca(ca_dir, timeout=30.0)
+    except OSError as exc:
+        error(f"Could not copy the new proxy CA certificate: {exc}")
+        raise typer.Exit(1) from exc
+    if not published:
+        warning(
+            "The proxy has not written its new CA yet; agents started before it does "
+            "will not trust the proxy.",
+        )
+        return
+    success("Proxy CA replaced")
 
 
 @app.command("stop")
