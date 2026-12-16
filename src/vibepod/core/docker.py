@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import ipaddress
 import math
 import os
 import queue
@@ -195,6 +196,46 @@ def selinux_relabel_enabled() -> bool:
     from vibepod.core.config import get_config
 
     return get_config().get("selinux_relabel") is True
+
+
+def published_bindings(container: Any, container_port: str) -> list[tuple[str, str]]:
+    """Return the (host address, host port) pairs *container_port* is published on.
+
+    An empty address, as Docker reports one published on all interfaces, is
+    returned as ``0.0.0.0``.
+    """
+    host_config = (getattr(container, "attrs", None) or {}).get("HostConfig") or {}
+    bindings = host_config.get("PortBindings") if isinstance(host_config, dict) else None
+    entries = bindings.get(container_port) if isinstance(bindings, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [
+        (str(entry.get("HostIp") or "0.0.0.0"), str(entry.get("HostPort")))
+        for entry in entries
+        if isinstance(entry, dict)
+    ]
+
+
+def _published_on(container: Any, container_port: str, host: str, port: int) -> bool:
+    """Return True if *container* publishes *container_port* on *host*:*port* only.
+
+    One more binding, say on all interfaces next to the loopback one, makes it
+    a different container.
+    """
+    bindings = published_bindings(container, container_port)
+    wanted = (_host_ip(host), str(port))
+    return bool(bindings) and all(
+        (_host_ip(address), host_port) == wanted for address, host_port in bindings
+    )
+
+
+def _host_ip(value: object) -> object:
+    """Return a port binding's host address in a comparable form (empty is all)."""
+    text = str(value or "0.0.0.0")
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return text
 
 
 def bind_mode(host_path: str | Path, mode: str = "rw") -> str:
@@ -2084,13 +2125,25 @@ class DockerManager:
         logs_db_path: Path,
         proxy_db_path: Path,
         port: int,
+        host: str = "127.0.0.1",
     ) -> Any:
+        """Start Datasette published on *host*:*port*, or reuse one that already is.
+
+        The proxy database holds every recorded request, so the UI is published on
+        the loopback address unless the user asks for another one. A running
+        container published elsewhere (any container from before this default
+        published on all interfaces) is replaced.
+        """
         existing = self.find_datasette()
         if existing:
             existing.reload()
             env_list = existing.attrs.get("Config", {}).get("Env", []) or []
             has_proxy_env = any(env.startswith("PROXY_DB_PATH=") for env in env_list)
-            if existing.status == "running" and has_proxy_env:
+            if (
+                existing.status == "running"
+                and has_proxy_env
+                and _published_on(existing, "8001/tcp", host, port)
+            ):
                 return existing
             existing.remove(force=True)
 
@@ -2131,7 +2184,7 @@ class DockerManager:
                 "DATASETTE_PORT": "8001",
             },
             volumes=volumes,
-            ports={"8001/tcp": port},
+            ports={"8001/tcp": (host, port)},
         )
 
     def find_proxy(self) -> Any | None:

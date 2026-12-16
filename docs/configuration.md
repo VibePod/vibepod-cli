@@ -231,6 +231,7 @@ logging:
   enabled: true
   image: vibepod/datasette:latest
   db_path: ~/.config/vibepod/logs.db
+  ui_host: 127.0.0.1 # IP address the Datasette UI is published on; 0.0.0.0 for all interfaces
   ui_port: 8001 # Port for the Datasette UI
 
 proxy:
@@ -258,6 +259,7 @@ These variables override the corresponding config keys without editing any file:
 | `VP_LOG_LEVEL`         | `log_level`         | `VP_LOG_LEVEL=debug`                     |
 | `VP_NO_COLOR`          | `no_color`          | `VP_NO_COLOR=true`                       |
 | `VP_SELINUX_RELABEL`   | `selinux_relabel`   | `VP_SELINUX_RELABEL=true`                |
+| `VP_DATASETTE_HOST`    | `logging.ui_host`   | `VP_DATASETTE_HOST=0.0.0.0`              |
 | `VP_DATASETTE_PORT`    | `logging.ui_port`   | `VP_DATASETTE_PORT=9001`                 |
 | `VP_PROXY_ENABLED`     | `proxy.enabled`     | `VP_PROXY_ENABLED=false`                 |
 | `VP_PROXY_STRICT`      | `proxy.strict`      | `VP_PROXY_STRICT=false`                  |

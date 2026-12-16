@@ -1493,6 +1493,105 @@ def test_ensure_datasette_pulls_image_when_missing(mock_docker, tmp_path: Path) 
 
 
 @patch("vibepod.core.docker.docker")
+def test_ensure_datasette_publishes_on_loopback_by_default(mock_docker, tmp_path: Path) -> None:
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    mock_client.containers.list.return_value = []
+
+    DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+    )
+
+    assert mock_client.containers.run.call_args.kwargs["ports"] == {
+        "8001/tcp": ("127.0.0.1", 8001),
+    }
+
+
+def _datasette_container(status: str, host_ip: str, host_port: str = "8001") -> MagicMock:
+    container = MagicMock()
+    container.status = status
+    container.attrs = {
+        "Config": {"Env": ["PROXY_DB_PATH=/mount/data/proxy.db"]},
+        "HostConfig": {"PortBindings": {"8001/tcp": [{"HostIp": host_ip, "HostPort": host_port}]}},
+    }
+    return container
+
+
+@patch("vibepod.core.docker.docker")
+def test_ensure_datasette_reuses_a_container_published_the_same_way(
+    mock_docker,
+    tmp_path: Path,
+) -> None:
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    existing = _datasette_container("running", "127.0.0.1")
+    mock_client.containers.list.return_value = [existing]
+
+    result = DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+    )
+
+    assert result is existing
+    existing.remove.assert_not_called()
+    mock_client.containers.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("host_ip", "host_port"),
+    [("", "8001"), ("0.0.0.0", "8001"), ("127.0.0.1", "9001")],
+)
+@patch("vibepod.core.docker.docker")
+def test_ensure_datasette_replaces_a_container_published_elsewhere(
+    mock_docker,
+    tmp_path: Path,
+    host_ip: str,
+    host_port: str,
+) -> None:
+    """A UI from before the loopback default (all interfaces) is not kept running."""
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    existing = _datasette_container("running", host_ip, host_port)
+    mock_client.containers.list.return_value = [existing]
+
+    DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+    )
+
+    existing.remove.assert_called_once_with(force=True)
+    assert mock_client.containers.run.call_args.kwargs["ports"] == {
+        "8001/tcp": ("127.0.0.1", 8001),
+    }
+
+
+@patch("vibepod.core.docker.docker")
+def test_ensure_datasette_publishes_on_the_requested_host(mock_docker, tmp_path: Path) -> None:
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    existing = _datasette_container("running", "", "8001")
+    mock_client.containers.list.return_value = [existing]
+
+    result = DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+        host="0.0.0.0",
+    )
+
+    assert result is existing
+    mock_client.containers.run.assert_not_called()
+
+
+@patch("vibepod.core.docker.docker")
 def test_ensure_proxy_pulls_image_when_missing(mock_docker, tmp_path: Path) -> None:
     mock_client = MagicMock()
     mock_docker.from_env.return_value = mock_client
@@ -2008,3 +2107,48 @@ def test_stop_agent_matches_legacy_agent_label(monkeypatch) -> None:
     assert manager.stop_agent("vibe") == 2
     assert legacy.stopped and current.stopped
     assert not other.stopped
+
+
+@patch("vibepod.core.docker.docker")
+def test_ensure_datasette_reuses_an_ipv6_binding_written_differently(
+    mock_docker,
+    tmp_path: Path,
+) -> None:
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    existing = _datasette_container("running", "fd00:0:0::5", "8001")
+    mock_client.containers.list.return_value = [existing]
+
+    DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+        host="fd00::5",
+    )
+
+    existing.remove.assert_not_called()
+    mock_client.containers.run.assert_not_called()
+
+
+@patch("vibepod.core.docker.docker")
+def test_ensure_datasette_replaces_one_also_published_on_all_interfaces(
+    mock_docker,
+    tmp_path: Path,
+) -> None:
+    mock_client = MagicMock()
+    mock_docker.from_env.return_value = mock_client
+    existing = _datasette_container("running", "127.0.0.1", "8001")
+    existing.attrs["HostConfig"]["PortBindings"]["8001/tcp"].append(
+        {"HostIp": "0.0.0.0", "HostPort": "8001"},
+    )
+    mock_client.containers.list.return_value = [existing]
+
+    DockerManager().ensure_datasette(
+        image="vibepod/datasette:latest",
+        logs_db_path=tmp_path / "logs.db",
+        proxy_db_path=tmp_path / "proxy.db",
+        port=8001,
+    )
+
+    existing.remove.assert_called_once_with(force=True)

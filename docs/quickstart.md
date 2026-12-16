@@ -344,6 +344,23 @@ vp logs start
 
 This starts a Datasette container and opens `http://localhost:8001` in your browser.
 
+The UI is published on `127.0.0.1` only, because the proxy database holds every
+recorded request. To reach it from another machine, prefer an SSH tunnel
+(`ssh -L 8001:127.0.0.1:8001 host`); `vp logs start --host 0.0.0.0` (or
+`logging.ui_host`) publishes it on all interfaces, with no login. The host must
+be an IP address; `localhost` means `127.0.0.1`. `vp logs status` shows where
+the UI is published: a container started by an earlier VibePod version stays on
+all interfaces until `vp logs start` runs again.
+
+Two cases where loopback is not the whole story:
+
+- With `DOCKER_HOST` pointing at another machine, `127.0.0.1` is that
+  machine's loopback. Open the UI through an SSH tunnel to it.
+- On Docker Desktop and with rootless Podman, containers may reach ports the
+  host publishes on `127.0.0.1` through `host.docker.internal` (or
+  `host.containers.internal`), so a running agent can still open the UI. Stop
+  it with `vp logs stop` when you are not using it.
+
 ## Next Steps
 
 - [Configure an agent](agents/index.md) — set API keys and per-agent options.
