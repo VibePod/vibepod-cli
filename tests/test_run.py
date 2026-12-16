@@ -3419,6 +3419,80 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
     assert mapping["172.18.0.3"]["profile"] == "default"
 
 
+def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -> None:
+    """The agent gets a folder with the CA certificate, never the proxy's CA key."""
+    captured: dict[str, dict] = {}
+
+    class _ProxyDockerManager:
+        def ensure_network(self, name: str) -> None:
+            pass
+
+        def networks_with_running_containers(self) -> list[str]:
+            return []
+
+        def pull_image(self, image: str, auto_clean: bool = False) -> None:
+            pass
+
+        def find_proxy(self) -> None:
+            return None
+
+        def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            captured["proxy"] = kwargs
+
+        def clean_untagged_images(self) -> int:
+            return 0
+
+        def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
+            captured["run"] = kwargs
+            return type(
+                "_Container",
+                (),
+                {
+                    "name": "vibepod-claude-test",
+                    "id": "abc123",
+                    "status": "running",
+                    "attrs": {"NetworkSettings": {"Networks": {}}},
+                    "reload": lambda self: None,
+                    "labels": {},
+                    "logs": lambda self, **kw: b"",
+                },
+            )()
+
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    cert = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(
+        b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
+    )
+    (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_dir": str(ca_dir),
+        "ca_path": str(ca_dir / "mitmproxy-ca-cert.pem"),
+    }
+    monkeypatch.setattr(run_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(run_cmd, "DockerManager", _ProxyDockerManager)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    public_dir = tmp_path / "config" / "proxy" / "mitmproxy-public"
+    ca_mounts = [
+        volume
+        for volume in captured["run"]["extra_volumes"]
+        if volume[1] == "/etc/vibepod-proxy-ca"
+    ]
+    assert ca_mounts == [(str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro")]
+    assert all(volume[0] != str(ca_dir.resolve()) for volume in captured["run"]["extra_volumes"])
+    assert sorted(p.name for p in public_dir.iterdir()) == ["mitmproxy-ca-cert.pem"]
+    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == cert
+    assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
+
+
 def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> None:
     """A pulled newer proxy image must replace the running pre-update container."""
     events: list[str] = []

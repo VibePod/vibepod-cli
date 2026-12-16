@@ -1639,6 +1639,48 @@ def test_task_create_materializes_source_policy_and_wires_identity(
     assert record["profile"] == "default"
 
 
+def test_task_create_mounts_only_the_proxy_ca_certificate(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """A task gets a folder with the CA certificate, never the proxy's CA key."""
+    stub = _CapturingDockerManager()
+    proxy_calls: list[dict] = []
+    stub.ensure_proxy = lambda **kwargs: proxy_calls.append(kwargs)  # type: ignore[method-assign]
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    cert = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(
+        b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
+    )
+    (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_path": str(ca_dir / "mitmproxy-ca-cert.pem"),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+
+    task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert stub.run_kwargs is not None
+    public_dir = tmp_path / "config" / "proxy" / "mitmproxy-public"
+    ca_mounts = [
+        volume
+        for volume in stub.run_kwargs["extra_volumes"]
+        if volume[1] == "/etc/vibepod-proxy-ca"
+    ]
+    assert ca_mounts == [(str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro")]
+    assert sorted(p.name for p in public_dir.iterdir()) == ["mitmproxy-ca-cert.pem"]
+    assert proxy_calls[0]["ca_dir"] == ca_dir.resolve()
+
+
 def test_hermes_headless_command_is_not_overridden() -> None:
     # -z/--oneshot takes the prompt as its value, so the generic
     # base_command + ikwid + headless_prefix + [prompt] path is correct and no

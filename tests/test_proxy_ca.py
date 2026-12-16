@@ -1,0 +1,128 @@
+"""The proxy CA folder that agents mount holds the certificate and nothing else."""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from vibepod.core import launch
+from vibepod.core.launch import PROXY_CA_FILENAME, public_proxy_ca_dir, publish_proxy_ca
+
+CERT = b"-----BEGIN CERTIFICATE-----\nMIIBcertificate\n-----END CERTIFICATE-----\n"
+KEY = b"-----BEGIN PRIVATE KEY-----\nMIIEprivatekey\n-----END PRIVATE KEY-----\n"
+
+
+@pytest.fixture(autouse=True)
+def _config_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    root = tmp_path / "config"
+    monkeypatch.setenv("VP_CONFIG_DIR", str(root))
+    return root
+
+
+def _proxy_ca_dir(tmp_path: Path, cert: bytes = CERT) -> Path:
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(KEY + CERT)
+    (ca_dir / "mitmproxy-ca.p12").write_bytes(b"pkcs12 with key")
+    (ca_dir / PROXY_CA_FILENAME).write_bytes(cert)
+    return ca_dir
+
+
+def test_publish_copies_only_the_certificate(tmp_path: Path, _config_root: Path) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+
+    public_dir, published = publish_proxy_ca(ca_dir)
+
+    assert published
+    assert public_dir == _config_root.resolve() / "proxy" / "mitmproxy-public"
+    assert public_dir == public_proxy_ca_dir()
+    assert sorted(p.name for p in public_dir.iterdir()) == [PROXY_CA_FILENAME]
+    assert (public_dir / PROXY_CA_FILENAME).read_bytes() == CERT
+    if os.name == "posix":
+        mode = stat.S_IMODE((public_dir / PROXY_CA_FILENAME).stat().st_mode)
+        assert mode == 0o644
+
+
+def test_publish_strips_a_key_from_the_certificate_file(tmp_path: Path) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path, cert=KEY + CERT)
+
+    public_dir, _ = publish_proxy_ca(ca_dir)
+
+    content = (public_dir / PROXY_CA_FILENAME).read_bytes()
+    assert content == CERT
+    assert b"PRIVATE KEY" not in content
+
+
+def test_publish_does_not_write_next_to_a_custom_ca_dir(tmp_path: Path) -> None:
+    """A ca_dir whose parent VibePod can't write still gets its certificate published."""
+    ca_dir = _proxy_ca_dir(tmp_path / "readonly")
+    if os.name == "posix":
+        ca_dir.parent.chmod(0o555)
+    try:
+        public_dir, published = publish_proxy_ca(ca_dir)
+    finally:
+        ca_dir.parent.chmod(0o755)
+
+    assert published
+    assert not public_dir.is_relative_to(ca_dir.parent)
+
+
+def test_publish_keeps_an_unchanged_copy(tmp_path: Path) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+    public_dir, _ = publish_proxy_ca(ca_dir)
+    target = public_dir / PROXY_CA_FILENAME
+    inode = target.stat().st_ino
+
+    publish_proxy_ca(ca_dir)
+
+    assert target.stat().st_ino == inode
+
+
+def test_publish_replaces_a_renewed_certificate(tmp_path: Path) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path)
+    public_dir, _ = publish_proxy_ca(ca_dir)
+    renewed = CERT.replace(b"certificate", b"renewed")
+    (ca_dir / PROXY_CA_FILENAME).write_bytes(renewed)
+
+    publish_proxy_ca(ca_dir)
+
+    assert (public_dir / PROXY_CA_FILENAME).read_bytes() == renewed
+    assert sorted(p.name for p in public_dir.iterdir()) == [PROXY_CA_FILENAME]
+
+
+def test_publish_waits_for_a_half_written_certificate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ca_dir = _proxy_ca_dir(tmp_path, cert=CERT[:30])
+    sleeps: list[float] = []
+
+    def _finish_writing(seconds: float) -> None:
+        sleeps.append(seconds)
+        (ca_dir / PROXY_CA_FILENAME).write_bytes(CERT)
+
+    monkeypatch.setattr(launch.time, "sleep", _finish_writing)
+
+    public_dir, published = publish_proxy_ca(ca_dir)
+
+    assert published
+    assert len(sleeps) == 1
+    assert (public_dir / PROXY_CA_FILENAME).read_bytes() == CERT
+
+
+@pytest.mark.parametrize("cert", [None, KEY])
+def test_publish_reports_a_missing_certificate(tmp_path: Path, cert: bytes | None) -> None:
+    if cert is None:
+        ca_dir = tmp_path / "proxy" / "mitmproxy"
+        ca_dir.mkdir(parents=True)
+    else:
+        ca_dir = _proxy_ca_dir(tmp_path, cert=cert)
+
+    public_dir, published = publish_proxy_ca(ca_dir, timeout=0)
+
+    assert not published
+    assert public_dir.is_dir()
+    assert list(public_dir.iterdir()) == []

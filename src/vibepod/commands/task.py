@@ -61,6 +61,7 @@ from vibepod.core.launch import (
     parse_env_pairs,
     prepare_strict_network,
     provision_proxy,
+    publish_proxy_ca,
     read_claude_stored_token,
     strict_network_requested,
     terminal_env_defaults,
@@ -899,8 +900,18 @@ def launch_task(
 
             apply_proxy_env(merged_env, proxy_policy_id)
 
+            try:
+                public_ca_dir, ca_published = publish_proxy_ca(actual_ca_dir)
+            except OSError as exc:
+                error(f"Could not copy the proxy CA certificate for the task: {exc}")
+                raise typer.Exit(1) from exc
+            if not ca_published:
+                warning(
+                    f"No proxy CA certificate in {actual_ca_dir} yet; the task will not trust "
+                    "the proxy until it is restarted.",
+                )
             extra_volumes.append(
-                (str(actual_ca_dir), PROXY_CA_MOUNT_PATH, bind_mode(actual_ca_dir, "ro")),
+                (str(public_ca_dir), PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
             )
 
         info(f"Starting task on {selected} with image {image}")

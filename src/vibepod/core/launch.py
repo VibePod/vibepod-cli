@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +20,7 @@ import typer
 from docker.utils.ports import build_port_bindings
 
 from vibepod.core import overlay
-from vibepod.core.config import load_project_config
+from vibepod.core.config import get_config_root, load_project_config
 from vibepod.core.docker import (
     PROXY_POLICY_SCHEMA,
     DockerClientError,
@@ -801,7 +804,73 @@ def provision_proxy(
 
 _PROXY_URL_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
 PROXY_CA_MOUNT_PATH = "/etc/vibepod-proxy-ca"
-_PROXY_CA_PATH = f"{PROXY_CA_MOUNT_PATH}/mitmproxy-ca-cert.pem"
+PROXY_CA_FILENAME = "mitmproxy-ca-cert.pem"
+_PROXY_CA_PATH = f"{PROXY_CA_MOUNT_PATH}/{PROXY_CA_FILENAME}"
+_PEM_CERTIFICATE_RE = re.compile(
+    rb"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----",
+    re.DOTALL,
+)
+
+
+def public_proxy_ca_dir() -> Path:
+    """Return the folder agents mount instead of the proxy's CA dir.
+
+    It lives in the config dir, which VibePod can always write, whatever
+    ``proxy.ca_dir`` points at.
+    """
+    return get_config_root() / "proxy" / "mitmproxy-public"
+
+
+def _read_certificates(source: Path) -> bytes | None:
+    try:
+        data = source.read_bytes()
+    except OSError:
+        return None
+    certificates = _PEM_CERTIFICATE_RE.findall(data)
+    if not certificates:
+        return None
+    return b"\n".join(certificates) + b"\n"
+
+
+def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool]:
+    """Copy the proxy CA certificate into a folder of its own.
+
+    The proxy's CA dir also holds the CA private key (``mitmproxy-ca.pem``). An
+    agent that can read it can forge certificates that every agent container
+    trusts, so agents mount this folder instead, which holds nothing but the
+    certificate. Only complete PEM certificate blocks are copied, so neither a
+    key nor a half-written file reaches the copy; a proxy that is still
+    creating its CA is waited for up to *timeout* seconds. The copy is
+    replaced atomically, so running containers see a renewed certificate.
+
+    Return the folder and whether it now holds the current certificate; on
+    False the caller warns, and an earlier copy, if any, is left in place.
+    """
+    public_dir = public_proxy_ca_dir()
+    public_dir.mkdir(parents=True, exist_ok=True)
+    source = ca_dir / PROXY_CA_FILENAME
+    deadline = time.monotonic() + timeout
+    while (content := _read_certificates(source)) is None:
+        if time.monotonic() >= deadline:
+            return public_dir, False
+        time.sleep(0.25)
+    target = public_dir / PROXY_CA_FILENAME
+    try:
+        if target.read_bytes() == content:
+            return public_dir, True
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(dir=public_dir, prefix=f".{PROXY_CA_FILENAME}.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    return public_dir, True
 
 
 def materialize_launch_policy(
