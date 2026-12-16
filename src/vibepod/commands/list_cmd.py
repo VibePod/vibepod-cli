@@ -90,18 +90,18 @@ def _overlay_rows(manager: DockerManager | None) -> list[dict[str, str]]:
         if manager is None:
             rows.append({"agent": agent, "image": "-", "state": "docker unavailable"})
             continue
+        base_image = effective_agent_image(agent, config)
         try:
-            resolved = overlay.resolve_overlay_image(
-                manager,
-                workspace,
-                agent,
-                effective_agent_image(agent, config),
-            )
+            resolved = overlay.resolve_overlay_image(manager, workspace, agent, base_image)
         except (DockerClientError, OSError):
             # Listing is read-only: an unreadable overlay context or a
             # hiccupping daemon must not take the whole command down.
             continue
         if resolved is None:
+            continue
+        if not overlay.overlay_is_trusted(workspace, resolved, base_image):
+            # A launch runs the base image until `vp config trust`.
+            rows.append({"agent": agent, "image": "-", "state": "not trusted"})
             continue
         if not resolved.base_local:
             # The digest follows the base image id, which `vp run` pulls

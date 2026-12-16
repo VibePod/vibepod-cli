@@ -18,13 +18,20 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
+import stat
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from rich.console import Console
+from rich.markup import escape
+
 from vibepod.constants import LEGACY_AGENT_IDS, SUPPORTED_AGENTS, agent_ids
+from vibepod.core import project_trust
+from vibepod.core.config import get_config_root
 from vibepod.utils.console import info
 
 OVERLAY_DIR = Path(".vibepod") / "overlay"
@@ -158,17 +165,37 @@ def overlay_image_tag(agent: str, slug: str, digest: str) -> str:
     return f"{overlay_repository(agent, slug)}:{digest}"
 
 
-def _normalize_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
-    """Keep the tar byte-stable across owners and checkouts.
+def _read_regular(path: Path) -> tuple[bytes, int] | None:
+    """Return the bytes and mode of *path* if it is a regular file, else None.
+
+    Opened without following a symlink and without blocking on a FIFO, and
+    checked on the open file: a file swapped for something else after the
+    context was listed is left out instead of followed.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        mode = os.fstat(handle.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            return None
+        return handle.read(), mode
+
+
+def _regular_member(name: str, data: bytes, mode: int) -> tarfile.TarInfo:
+    """A tar entry that is always a plain file, byte-stable across machines.
 
     Only the exec bit is build-relevant (and hashed by overlay_hash);
     uid/gid/mtime would otherwise vary per machine while the cache key does
-    not, shipping contexts that differ from what was hashed.
+    not. Built from bytes already read, never from the path, so a hard link
+    becomes a copy of the content it points at, which is what gets hashed.
     """
-    member.mode = 0o755 if member.mode & 0o111 else 0o644
-    member.uid = member.gid = 0
-    member.uname = member.gname = ""
-    member.mtime = 0
+    member = tarfile.TarInfo(name)
+    member.size = len(data)
+    member.mode = 0o755 if mode & 0o111 else 0o644
     return member
 
 
@@ -178,24 +205,107 @@ def build_context_tar(base_image: str, dockerfile: Path) -> io.BytesIO:
     Contains a synthesized ``Dockerfile`` (``FROM base_image`` prepended to
     the fragment, which therefore never needs a FROM line) plus the context
     files, so ``COPY`` works without ever writing into the user's overlay
-    directory. The tar doubles as the snapshot fed to overlay_hash, so the
-    context is read exactly once per launch.
+    directory. The tar doubles as the snapshot fed to overlay_hash and to
+    ``vp config trust``, so the context is read exactly once per launch.
     """
+    fragment = _read_regular(dockerfile)
+    if fragment is None:
+        raise OSError(f"Overlay Dockerfile is not a regular file: {dockerfile}")
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        synthesized = f"FROM {base_image}\n".encode() + dockerfile.read_bytes()
+        synthesized = f"FROM {base_image}\n".encode() + fragment[0]
         info = tarfile.TarInfo("Dockerfile")
         info.size = len(synthesized)
         archive.addfile(info, io.BytesIO(synthesized))
         context = dockerfile.parent
         for path in _context_files(dockerfile):
-            archive.add(
-                path,
-                arcname=path.relative_to(context).as_posix(),
-                filter=_normalize_member,
-            )
+            read = _read_regular(path)
+            if read is None:
+                continue
+            data, mode = read
+            name = path.relative_to(context).as_posix()
+            archive.addfile(_regular_member(name, data, mode), io.BytesIO(data))
     buffer.seek(0)
     return buffer
+
+
+def context_digest(context_tar: bytes, base_image: str) -> str:
+    """Digest of an overlay build context, as ``vp config trust`` records it.
+
+    Taken from the snapshot :func:`build_context_tar` made, so the content
+    checked is the content built. The ``FROM`` line it prepends is left out:
+    trust covers what the project committed, whatever base image it lands on.
+    Entry type and link target are hashed too, although the snapshot holds
+    plain files only.
+    """
+    prefix = f"FROM {base_image}\n".encode()
+    digest = hashlib.sha256()
+    with tarfile.open(fileobj=io.BytesIO(context_tar)) as archive:
+        for member in archive.getmembers():
+            handle = archive.extractfile(member) if member.isfile() else None
+            data = handle.read() if handle is not None else b""
+            if member.name == "Dockerfile" and data.startswith(prefix):
+                data = data[len(prefix) :]
+            header = (
+                f"{member.name}\0{member.type.decode('latin-1')}\0{member.linkname}\0"
+                f"{member.mode:o}\0{len(data)}\0"
+            )
+            digest.update(header.encode("utf-8", "surrogateescape"))
+            digest.update(data)
+    return "sha256:" + digest.hexdigest()
+
+
+#: Base image named in contexts built only to be shown and trusted.
+TRUST_BASE_IMAGE = "vibepod-trust"
+
+
+@dataclass(frozen=True)
+class OverlayContext:
+    """One overlay build context as ``vp config trust`` shows and records it."""
+
+    dockerfile: Path
+    #: The committed fragment, without the ``FROM`` line a build prepends.
+    fragment: bytes
+    #: The other files the build context holds: relative path and content.
+    files: tuple[tuple[str, bytes], ...]
+    digest: str
+
+
+def overlay_contexts(workspace: Path) -> list[OverlayContext]:
+    """Return every overlay build context of *workspace*: shared and per agent.
+
+    Each context is read once; the fragment and files come from the same
+    snapshot as the digest, so what is shown is what gets trusted.
+    """
+    base = workspace / OVERLAY_DIR
+    candidates = [base / "Dockerfile"] + [
+        base / agent / "Dockerfile" for agent in (*SUPPORTED_AGENTS, *LEGACY_AGENT_IDS)
+    ]
+    prefix = f"FROM {TRUST_BASE_IMAGE}\n".encode()
+    contexts: list[OverlayContext] = []
+    for dockerfile in candidates:
+        if not dockerfile.is_file() or dockerfile.is_symlink():
+            continue
+        snapshot = build_context_tar(TRUST_BASE_IMAGE, dockerfile).getvalue()
+        fragment = b""
+        files: list[tuple[str, bytes]] = []
+        with tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
+            for member in archive.getmembers():
+                handle = archive.extractfile(member)
+                data = handle.read() if handle is not None else b""
+                if member.name == "Dockerfile":
+                    fragment = data[len(prefix) :]
+                else:
+                    files.append((member.name, data))
+        contexts.append(
+            OverlayContext(
+                dockerfile=dockerfile,
+                fragment=fragment,
+                files=tuple(files),
+                digest=context_digest(snapshot, TRUST_BASE_IMAGE),
+            ),
+        )
+    return contexts
 
 
 def _overlay_key(workspace: Path, agent: str) -> str:
@@ -258,6 +368,29 @@ def resolve_overlay_image(
     )
 
 
+def overlay_is_trusted(workspace: Path, resolved: ResolvedOverlay, base_image: str) -> bool:
+    """True if the user trusted the context *resolved* was built from, in *workspace*."""
+    digest = context_digest(resolved.context_tar.getvalue(), base_image)
+    return project_trust.overlay_trusted(get_config_root(), workspace, digest)
+
+
+_stderr_console = Console(stderr=True)
+_untrusted_notices: set[str] = set()
+
+
+def _untrusted_overlay_notice(workspace: Path, dockerfile: Path, digest: str) -> None:
+    """Say once per overlay content that it was skipped; to stderr, like config notices."""
+    if digest in _untrusted_notices:
+        return
+    _untrusted_notices.add(digest)
+    _stderr_console.print(
+        f"[yellow]Not building the overlay {escape(str(dockerfile))}: it is not trusted. "
+        f"Review it, then run `vp config trust {escape(str(workspace))}`.[/yellow]",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
 def apply_overlay(
     manager: Any,
     workspace: Path,
@@ -274,6 +407,13 @@ def apply_overlay(
     """
     resolved = resolve_overlay_image(manager, workspace, agent, base_image)
     if resolved is None:
+        return base_image
+    if not overlay_is_trusted(workspace, resolved, base_image):
+        _untrusted_overlay_notice(
+            workspace,
+            resolved.dockerfile,
+            context_digest(resolved.context_tar.getvalue(), base_image),
+        )
         return base_image
 
     if rebuild or not resolved.built:

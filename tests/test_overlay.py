@@ -313,8 +313,9 @@ def test_apply_overlay_returns_base_image_without_overlay(tmp_path: Path) -> Non
     assert manager.built == []
 
 
-def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path) -> None:
+def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path, trust_project_config) -> None:
     _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager(image_ids={"base:latest": "sha256:base"})
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     assert result.startswith(f"localhost/vibepod/overlay-claude-{overlay.project_slug(tmp_path)}:")
@@ -328,9 +329,10 @@ def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path) -> None:
     assert manager.swept == [(built[1]["vibepod.overlay.key"], result)]
 
 
-def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path) -> None:
+def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path, trust_project_config) -> None:
     """The tar handed to docker must be the exact bytes the tag was derived from."""
     _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager(image_ids={"base:latest": "sha256:base"})
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     ((tag, labels, context_tar, _),) = manager.built
@@ -343,16 +345,18 @@ def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path) -> None:
     assert tag == result
 
 
-def test_apply_overlay_skips_build_when_image_exists(tmp_path: Path) -> None:
+def test_apply_overlay_skips_build_when_image_exists(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     tag = _expected_tag(tmp_path, dockerfile, "sha256:base")
     manager = _FakeManager(existing_images=[tag], image_ids={"base:latest": "sha256:base"})
     assert overlay.apply_overlay(manager, tmp_path, "claude", "base:latest") == tag
     assert manager.built == []
 
 
-def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path) -> None:
+def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     tag = _expected_tag(tmp_path, dockerfile, "sha256:base")
     manager = _FakeManager(existing_images=[tag], image_ids={"base:latest": "sha256:base"})
     assert overlay.apply_overlay(manager, tmp_path, "claude", "base:latest", rebuild=True) == tag
@@ -361,22 +365,25 @@ def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path) -> None:
     assert nocache is True
 
 
-def test_apply_overlay_hashes_tag_when_base_not_local(tmp_path: Path) -> None:
+def test_apply_overlay_hashes_tag_when_base_not_local(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager()
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     assert result == _expected_tag(tmp_path, dockerfile, "base:latest")
 
 
-def test_apply_overlay_tag_names_the_project(tmp_path: Path) -> None:
+def test_apply_overlay_tag_names_the_project(tmp_path: Path, trust_project_config) -> None:
     workspace = tmp_path / "My Project"
     _make_overlay(workspace)
+    trust_project_config(workspace)
     result = overlay.apply_overlay(_FakeManager(), workspace, "claude", "base:latest")
     assert result.startswith("localhost/vibepod/overlay-claude-my-project:")
 
 
 def test_apply_overlay_tags_differ_between_projects_with_identical_overlays(
     tmp_path: Path,
+    trust_project_config,
 ) -> None:
     """Same agent, same base, byte-identical overlay: still one image per project.
 
@@ -387,18 +394,25 @@ def test_apply_overlay_tags_differ_between_projects_with_identical_overlays(
     ws_a = tmp_path / "alpha"
     ws_b = tmp_path / "beta"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     tag_a = overlay.apply_overlay(_FakeManager(), ws_a, "claude", "base:latest")
     tag_b = overlay.apply_overlay(_FakeManager(), ws_b, "claude", "base:latest")
     assert tag_a != tag_b
 
 
-def test_apply_overlay_tags_differ_for_same_named_projects(tmp_path: Path) -> None:
+def test_apply_overlay_tags_differ_for_same_named_projects(
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     """Two checkouts with the same directory name share a repository, not a tag."""
     ws_a = tmp_path / "one" / "app"
     ws_b = tmp_path / "two" / "app"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     tag_a = overlay.apply_overlay(_FakeManager(), ws_a, "claude", "base:latest")
     tag_b = overlay.apply_overlay(_FakeManager(), ws_b, "claude", "base:latest")
     assert tag_a.rsplit(":", 1)[0] == tag_b.rsplit(":", 1)[0]
@@ -436,11 +450,16 @@ def test_resolve_overlay_image_flags_a_missing_base_image(tmp_path: Path) -> Non
     assert resolved.repository == resolved.tag.rsplit(":", 1)[0]
 
 
-def test_apply_overlay_key_differs_per_workspace_and_agent(tmp_path: Path) -> None:
+def test_apply_overlay_key_differs_per_workspace_and_agent(
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     ws_a = tmp_path / "a"
     ws_b = tmp_path / "b"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     manager_a = _FakeManager()
     manager_b = _FakeManager()
     overlay.apply_overlay(manager_a, ws_a, "claude", "base:latest")
@@ -549,6 +568,7 @@ def test_apply_overlay_if_enabled_respects_workspace_config(
 def test_apply_overlay_if_enabled_workspace_config_overrides_cwd_config(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    trust_project_config,
 ) -> None:
     monkeypatch.setattr(
         launch.overlay,
@@ -556,6 +576,7 @@ def test_apply_overlay_if_enabled_workspace_config_overrides_cwd_config(
         lambda *a, **k: "vibepod/overlay-claude:abc",
     )
     _write_project_config(tmp_path, "agents:\n  claude:\n    overlay: true\n")
+    trust_project_config(tmp_path / ".vibepod" / "config.yaml")
     result = launch.apply_overlay_if_enabled(
         manager="mgr",
         workspace_path=tmp_path,

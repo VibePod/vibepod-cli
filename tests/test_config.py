@@ -23,6 +23,7 @@ def test_deep_merge() -> None:
 
 def test_config_init_creates_project_config(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
 
     result = runner.invoke(app, ["config", "init"])
     assert result.exit_code == 0
@@ -36,6 +37,7 @@ def test_config_init_does_not_overwrite_existing_config_without_force(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
     project_config = Path(".vibepod/config.yaml")
     project_config.parent.mkdir(parents=True, exist_ok=True)
     project_config.write_text("default_agent: codex\n", encoding="utf-8")
@@ -48,6 +50,7 @@ def test_config_init_does_not_overwrite_existing_config_without_force(
 
 def test_config_init_force_overwrites_existing_config(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
     project_config = Path(".vibepod/config.yaml")
     project_config.parent.mkdir(parents=True, exist_ok=True)
     project_config.write_text("default_agent: codex\n", encoding="utf-8")
@@ -62,6 +65,7 @@ def test_config_init_with_agent_creates_project_config_with_agent_block(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
 
     result = runner.invoke(app, ["config", "init", "claude"])
     assert result.exit_code == 0
@@ -84,6 +88,7 @@ def test_config_init_with_agent_appends_to_existing_project_config(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
     project_config = Path(".vibepod/config.yaml")
     project_config.parent.mkdir(parents=True, exist_ok=True)
     project_config.write_text("version: 1\ndefault_agent: codex\n", encoding="utf-8")
@@ -103,6 +108,7 @@ def test_config_init_with_agent_fails_when_agent_already_configured(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
     project_config = Path(".vibepod/config.yaml")
     project_config.parent.mkdir(parents=True, exist_ok=True)
     project_config.write_text(
@@ -354,7 +360,11 @@ def test_default_config_includes_hermes_agent(monkeypatch, tmp_path: Path) -> No
     assert hermes["init"] == []
 
 
-def test_legacy_devstral_config_merges_as_vibe(monkeypatch, tmp_path: Path) -> None:
+def test_legacy_devstral_config_merges_as_vibe(
+    monkeypatch,
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     config_root = tmp_path / "global"
     config_root.mkdir()
     monkeypatch.setenv("VP_CONFIG_DIR", str(config_root))
@@ -370,6 +380,7 @@ def test_legacy_devstral_config_merges_as_vibe(monkeypatch, tmp_path: Path) -> N
         "agents:\n  devstral:\n    env:\n      SHARED: project\n"
         "  vibe:\n    image: custom/vibe:latest\n",
     )
+    trust_project_config(project / "config.yaml")
     config = get_config()
     assert "devstral" not in config["agents"]
     assert config["agents"]["vibe"]["image"] == "custom/vibe:latest"
@@ -396,6 +407,7 @@ def test_legacy_devstral_herdr_integrations_merge_as_vibe(monkeypatch, tmp_path:
 
 def test_config_init_resolves_legacy_devstral_to_vibe(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
 
     result = runner.invoke(app, ["config", "init", "devstral"])
     assert result.exit_code == 0
@@ -410,6 +422,7 @@ def test_config_init_vibe_fails_when_legacy_devstral_configured(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
     project_config = Path(".vibepod/config.yaml")
     project_config.parent.mkdir(parents=True, exist_ok=True)
     project_config.write_text("agents:\n  devstral:\n    env: {}\n", encoding="utf-8")

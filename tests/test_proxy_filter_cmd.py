@@ -117,10 +117,14 @@ def test_add_does_not_duplicate_unnormalized_entry(config_dir: Path) -> None:
     assert len(_config_yaml(config_dir)["proxy"]["filter"]["deny"]) == 1
 
 
-def test_mode_warns_when_project_config_overrides(config_dir: Path) -> None:
+def test_mode_warns_when_project_config_overrides(
+    config_dir: Path,
+    trust_project_config,
+) -> None:
     project = config_dir / ".vibepod"
     project.mkdir()
     (project / "config.yaml").write_text("proxy:\n  filter:\n    mode: deny\n")
+    trust_project_config(project / "config.yaml")
 
     result = runner.invoke(app, ["proxy", "filter", "mode", "allow"])
 
@@ -139,10 +143,14 @@ def test_mode_warns_when_env_overrides(config_dir: Path, monkeypatch) -> None:
     assert _filter_json(config_dir)["mode"] == "allow"
 
 
-def test_add_warns_when_project_config_overrides(config_dir: Path) -> None:
+def test_add_warns_when_project_config_overrides(
+    config_dir: Path,
+    trust_project_config,
+) -> None:
     project = config_dir / ".vibepod"
     project.mkdir()
     (project / "config.yaml").write_text("proxy:\n  filter:\n    allow: []\n")
+    trust_project_config(project / "config.yaml")
 
     result = runner.invoke(app, ["proxy", "filter", "allow", "add", "a.com"])
 
