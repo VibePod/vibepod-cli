@@ -3384,7 +3384,9 @@ def test_the_docker_runner_turns_launch_failures_into_runner_errors(
     from vibepod.commands import task as task_cmd
 
     monkeypatch.setattr(
-        task_cmd, "get_config", lambda: {"agents": {}, "proxy": {"enabled": False, "strict": False}}
+        task_cmd,
+        "get_config",
+        lambda: {"agents": {}, "proxy": {"enabled": False, "strict": False}},
     )
     monkeypatch.setattr(task_cmd, "is_dir_allowed", lambda path: False)
     monkeypatch.setattr(task_cmd.sys.stdin, "isatty", lambda: False)

@@ -934,7 +934,13 @@ def test_strict_run_is_the_default(monkeypatch, tmp_path: Path, run_env: Path) -
     manager = _StrictManager()
 
     result = _run(
-        monkeypatch, _config(tmp_path, strict=None), manager, "claude", "-w", str(run_env), "-d"
+        monkeypatch,
+        _config(tmp_path, strict=None),
+        manager,
+        "claude",
+        "-w",
+        str(run_env),
+        "-d",
     )
 
     assert result.exit_code == 0, result.output
