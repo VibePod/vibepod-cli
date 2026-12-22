@@ -647,6 +647,8 @@ What changes for the agent:
   still has an address on the host: create it with
   `-o com.docker.network.bridge.gateway_mode_ipv4=isolated` (and
   `gateway_mode_ipv6=isolated` if it has IPv6) on Docker Engine 28.0 or newer.
+  Attach only networks whose services you trust: one that also has a routed
+  network could relay traffic past the proxy, and VibePod cannot detect that.
 - **External names do not resolve inside the container.** The proxy resolves
   them. Tools that look a host up before connecting through the proxy fail.
 

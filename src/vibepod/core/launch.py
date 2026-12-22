@@ -526,6 +526,9 @@ def get_container_ip(container: Any, network: str) -> str | None:
 
 STRICT_NETWORK_SUFFIX = "-internal"
 STRICT_NETWORK_LABEL = "vibepod.strict-network"
+# Which internal network the agent depends on, so any later launch can put the
+# proxy back on it.
+STRICT_NETWORK_NAME_LABEL = "vibepod.strict-network.name"
 # Agents reach the proxy by this name; the alias pins it on the internal network.
 PROXY_NETWORK_ALIAS = "vibepod-proxy"
 
@@ -676,31 +679,41 @@ def _warn_unless_gateway_isolated(manager: Any, network: str) -> None:
     )
 
 
-def _join_internal_network(manager: Any, proxy: Any, network: str, *, strict: bool) -> None:
-    """Attach the proxy to the internal network that pairs with *network*."""
-    internal = strict_network_name(network)
-    if strict:
-        _ensure_strict_network(manager, internal)
-        manager.ensure_connected(proxy, internal, aliases=[PROXY_NETWORK_ALIAS])
-        return
-    # An open launch can recreate the proxy while strict agents are running;
-    # without this they would lose their only way out.
-    _reconnect_internal_network(manager, proxy, internal)
+def _reconnect_internal_network(manager: Any, proxy: Any, internal: str) -> bool:
+    """Re-attach the proxy to an existing internal network; never creates one.
 
-
-def _reconnect_internal_network(manager: Any, proxy: Any, internal: str) -> None:
-    """Re-attach the proxy to an existing internal network; never creates one."""
+    Returns False only when the network is there but could not be joined.
+    """
     probe = getattr(manager, "network_is_internal", None)
     if not callable(probe):
-        return
+        return True
     try:
         if probe(internal) is True:
             manager.ensure_connected(proxy, internal, aliases=[PROXY_NETWORK_ALIAS])
     except DockerClientError as exc:
         warning(
             f"Could not reconnect the proxy to {internal}; containers in strict network "
-            f"mode stay offline until the next strict launch: {exc}",
+            f"mode stay offline until the next launch or `vp proxy start`: {exc}",
         )
+        return False
+    return True
+
+
+def _running_strict_networks(manager: Any) -> set[str]:
+    """Internal networks that running strict agents depend on."""
+    lister = getattr(manager, "list_managed", None)
+    if not callable(lister):
+        return set()
+    try:
+        containers = lister()
+    except DockerClientError as exc:
+        warning(f"Could not look up running strict containers to keep them online: {exc}")
+        return set()
+    names = (
+        (getattr(container, "labels", None) or {}).get(STRICT_NETWORK_NAME_LABEL)
+        for container in containers
+    )
+    return {name for name in names if isinstance(name, str) and name}
 
 
 def _strict_memberships(proxy: Any) -> list[str]:
@@ -723,6 +736,7 @@ def provision_proxy(
     auto_clean: bool,
     policy_schema: str = PROXY_POLICY_SCHEMA,
     strict: bool = False,
+    require_restore: bool = False,
 ) -> Any:
     """Bring up a schema-compatible proxy, refreshing a ``:latest`` image safely.
 
@@ -732,9 +746,13 @@ def provision_proxy(
     container is removed, or the in-use image cannot be reclaimed).
 
     With *strict*, the proxy also joins the internal network that strict
-    agents are confined to. A replaced proxy's replacement rejoins every
-    internal network the old one served, so strict agents started from other
-    projects keep their way out.
+    agents are confined to. Every call also puts the proxy back on the internal
+    networks of all running strict agents and on those a replaced proxy served,
+    so agents started from other projects keep their way out, and a link that
+    was missed once is repaired by the next launch from any project.
+
+    A network that existing agents use but the proxy cannot rejoin is a warning;
+    with *require_restore* it raises once everything else is done.
     """
     refreshed = _is_latest_tag(image) and manager.pull_if_newer(image, auto_clean=False)
     if refreshed:
@@ -756,12 +774,28 @@ def provision_proxy(
         network=network,
         policy_schema=policy_schema,
     )
-    _join_internal_network(manager, container, network, strict=strict)
-    for internal in restore:
-        if internal != strict_network_name(network):
-            _reconnect_internal_network(manager, container, internal)
+    # Existing agents first: a strict launch that cannot join its own network
+    # raises, and must not strand them. They are listed only now, so one that
+    # started while the proxy was being replaced is included.
+    own = strict_network_name(network)
+    served = {*restore, *_running_strict_networks(manager), own}
+    if strict:
+        served.discard(own)  # joined below, where a failure is fatal
+    failed = [
+        internal
+        for internal in sorted(served)
+        if not _reconnect_internal_network(manager, container, internal)
+    ]
+    if strict:
+        _ensure_strict_network(manager, own)
+        manager.ensure_connected(container, own, aliases=[PROXY_NETWORK_ALIAS])
     if auto_clean:
         manager.clean_untagged_images()
+    if failed and require_restore:
+        raise DockerClientError(
+            f"The proxy is running but could not rejoin {', '.join(failed)}. Strict containers "
+            "there stay offline; run `vp proxy start` again to retry.",
+        )
     return container
 
 

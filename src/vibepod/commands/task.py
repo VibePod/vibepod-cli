@@ -44,6 +44,7 @@ from vibepod.core.image_metadata import collect_image_metadata
 from vibepod.core.launch import (
     PROXY_CA_MOUNT_PATH,
     STRICT_NETWORK_LABEL,
+    STRICT_NETWORK_NAME_LABEL,
     agent_custom_volumes,
     agent_extra_volumes,
     agent_init_commands,
@@ -590,6 +591,29 @@ def launch_task(
         )
         raise typer.Exit(1)
 
+    agent_ports = agent_port_bindings(selected, agent_cfg) or None
+    if agent_ports and spec.web_container_port is not None:
+        # The headless profile serves no web UI; publishing the web port would
+        # collide with a concurrently running `vp run <agent>` (or a second
+        # concurrent task) already holding the host port. Drop only the web
+        # port binding — user-configured extra ports stay published.
+        web_port = str(spec.web_container_port)
+        agent_ports = {
+            key: value for key, value in agent_ports.items() if key.split("/", 1)[0] != web_port
+        } or None
+    # Checked before the allow-dir prompt and before Docker is touched, so a
+    # refused launch leaves nothing behind.
+    try:
+        strict = strict_network_requested(config, strict_network)
+        if strict:
+            check_strict_launch(
+                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
+                ports=agent_ports,
+            )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
     if not is_dir_allowed(allowed_path):
         if not sys.stdin.isatty():
             error(
@@ -610,27 +634,6 @@ def launch_task(
             raise typer.Exit(1) from exc
 
     init_commands = agent_init_commands(selected, agent_cfg)
-    agent_ports = agent_port_bindings(selected, agent_cfg) or None
-    if agent_ports and spec.web_container_port is not None:
-        # The headless profile serves no web UI; publishing the web port would
-        # collide with a concurrently running `vp run <agent>` (or a second
-        # concurrent task) already holding the host port. Drop only the web
-        # port binding — user-configured extra ports stay published.
-        web_port = str(spec.web_container_port)
-        agent_ports = {
-            key: value for key, value in agent_ports.items() if key.split("/", 1)[0] != web_port
-        } or None
-    # Checked before Docker is touched, so a refused launch leaves nothing behind.
-    try:
-        strict = strict_network_requested(config, strict_network)
-        if strict:
-            check_strict_launch(
-                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
-                ports=agent_ports,
-            )
-    except ValueError as exc:
-        error(str(exc))
-        raise typer.Exit(1) from exc
     custom_volumes = agent_custom_volumes(selected, agent_cfg, base_dir=workspace_path)
     merged_env = {
         **host_identity_env(),
@@ -912,6 +915,7 @@ def launch_task(
             launch_labels["vibepod.proxy-policy"] = proxy_policy_id
         if strict:
             launch_labels[STRICT_NETWORK_LABEL] = "true"
+            launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
         try:
             container = manager.run_agent(
                 agent=selected,

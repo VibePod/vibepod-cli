@@ -286,6 +286,7 @@ def proxy_start() -> None:
             network=network_name,
             auto_clean=bool(config.get("auto_clean", True)),
             strict=strict_network_requested(config),
+            require_restore=True,
         )
     except (DockerClientError, ValueError) as exc:
         error(str(exc))

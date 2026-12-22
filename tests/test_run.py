@@ -1498,6 +1498,16 @@ def test_is_codex_oauth_login_detection() -> None:
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--device-auth=true"]) is False
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--with-api-key"]) is False
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--with-api-key=secret"]) is False
+    # global options, with or without a separate value, may precede the subcommand
+    assert run_cmd._is_codex_oauth_login("codex", ["-c", "a=b", "login"]) is True
+    assert run_cmd._is_codex_oauth_login("codex", ["--search", "login"]) is True
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "-c", "a=b"]) is True
+    # "login" that is not the subcommand, and login invocations without a callback
+    assert run_cmd._is_codex_oauth_login("codex", ["exec", "login"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["mcp", "login", "server"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["-m", "login"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "status"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "--help"]) is False
     # non-login codex invocations and other agents stay on the normal path
     assert run_cmd._is_codex_oauth_login("codex", []) is False
     assert run_cmd._is_codex_oauth_login("claude", ["login"]) is False

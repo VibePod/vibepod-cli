@@ -717,7 +717,7 @@ def test_a_restarted_proxy_rejoins_the_internal_networks_of_other_projects(image
 
     assert manager.removed == []  # left to ensure_proxy
     attached = [name for _, name, _ in manager.proxy_attached]
-    assert attached == ["team-b-internal", "team-a-internal"]
+    assert attached == ["team-a-internal", "team-b-internal"]
 
 
 def test_a_replaced_proxy_does_not_recreate_a_removed_internal_network() -> None:
@@ -735,6 +735,51 @@ def test_a_replaced_proxy_rejoins_its_own_internal_network_once() -> None:
     _provision_latest(manager, network=NETWORK, strict=True)
 
     assert manager.proxy_attached == [(manager.proxy, INTERNAL, ["vibepod-proxy"])]
+
+
+def _strict_agent(network: str) -> Any:
+    labels = {"vibepod.strict-network": "true", "vibepod.strict-network.name": network}
+    return type("_Agent", (), {"labels": labels})()
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_any_launch_repairs_the_links_of_running_strict_agents(strict: bool) -> None:
+    """The proxy knows nothing of team-a, as after a restore that failed or was missed."""
+    manager = _StrictManager(networks={"team-a-internal": True})
+    manager.list_managed = lambda: [_strict_agent("team-a-internal"), _Listed("open", {})]
+
+    _provision(manager, strict=strict)
+
+    attached = [name for _, name, _ in manager.proxy_attached]
+    assert attached == ["team-a-internal", *([INTERNAL] if strict else [])]
+
+
+def test_provisioning_survives_a_failed_container_listing(monkeypatch) -> None:
+    manager = _StrictManager()
+    warnings: list[str] = []
+    monkeypatch.setattr(launch, "warning", warnings.append)
+
+    def fail() -> list[Any]:
+        raise DockerClientError("cannot list")
+
+    manager.list_managed = fail
+
+    _provision(manager, strict=True)
+
+    assert any("cannot list" in message for message in warnings)
+    assert [name for _, name, _ in manager.proxy_attached] == [INTERNAL]
+
+
+def test_other_projects_are_restored_even_if_the_current_network_cannot_be_joined() -> None:
+    manager = _ReplacingManager(
+        ["team-a-internal"],
+        networks={"team-a-internal": True, "team-b-internal": False},
+    )
+
+    with pytest.raises(DockerClientError, match="not internal"):
+        _provision_latest(manager, network="team-b", strict=True)
+
+    assert [name for _, name, _ in manager.proxy_attached] == ["team-a-internal"]
 
 
 def test_strict_launch_fails_when_the_proxy_cannot_join() -> None:
@@ -1336,6 +1381,86 @@ def test_proxy_start_stays_on_one_network_by_default(monkeypatch, tmp_path: Path
     assert result.exit_code == 0, result.output
     assert manager.proxy_attached == []
     assert INTERNAL not in manager.networks
+
+
+def test_proxy_start_fails_when_another_project_stays_offline_and_can_be_retried(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    manager = _StrictManager(networks={"team-a-internal": True})
+    manager.list_managed = lambda: [_strict_agent("team-a-internal")]
+    attach = manager.ensure_connected
+
+    def refuse_team_a(container: Any, name: str, aliases: list[str] | None = None) -> bool:
+        if name == "team-a-internal":
+            raise DockerClientError("cannot attach")
+        return attach(container, name, aliases)
+
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("COLUMNS", "300")
+    monkeypatch.setattr(proxy_cmd, "get_config", lambda: _config(tmp_path))
+    monkeypatch.setattr(proxy_cmd, "DockerManager", lambda: manager)
+
+    manager.ensure_connected = refuse_team_a  # type: ignore[method-assign]
+    failed = CliRunner().invoke(app, ["proxy", "start"])
+
+    assert failed.exit_code == 1
+    assert "could not rejoin team-a-internal" in _plain(failed.output)
+    assert [name for _, name, _ in manager.proxy_attached] == [INTERNAL]
+
+    manager.ensure_connected = attach  # type: ignore[method-assign]
+    retried = CliRunner().invoke(app, ["proxy", "start"])
+
+    assert retried.exit_code == 0, retried.output
+    assert "team-a-internal" in [name for _, name, _ in manager.proxy_attached]
+
+
+def test_open_proxy_start_fails_when_its_own_strict_agents_stay_offline() -> None:
+    manager = _StrictManager(networks={INTERNAL: True})
+
+    def refuse(*args: Any, **kwargs: Any) -> bool:
+        raise DockerClientError("cannot attach")
+
+    manager.ensure_connected = refuse  # type: ignore[method-assign]
+
+    with pytest.raises(DockerClientError, match=f"could not rejoin {INTERNAL}"):
+        launch.provision_proxy(
+            manager,
+            image="vibepod/proxy:0.1",
+            db_path=Path("/tmp/proxy.db"),
+            ca_dir=Path("/tmp/ca"),
+            network=NETWORK,
+            auto_clean=False,
+            strict=False,
+            require_restore=True,
+        )
+
+
+@pytest.mark.parametrize("command", ["run", "task"])
+def test_a_refused_strict_launch_does_not_allow_the_workspace(
+    monkeypatch,
+    tmp_path: Path,
+    command: str,
+) -> None:
+    """The allow-dir prompt persists its answer, so the refusal has to come first."""
+    module: Any = run_cmd if command == "run" else task_cmd
+    allowed: list[Any] = []
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(module, "get_config", lambda: _config(tmp_path, proxy_enabled=False))
+    monkeypatch.setattr(module, "is_dir_allowed", lambda path: False)
+    monkeypatch.setattr(module, "is_protected_dir", lambda path: False)
+    monkeypatch.setattr(module.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(module.Confirm, "ask", lambda *args, **kwargs: True)
+    monkeypatch.setattr(module, "add_allowed_dir", allowed.append)
+    monkeypatch.setattr(module, "DockerManager", _StrictManager)
+
+    with pytest.raises(typer.Exit):
+        if command == "run":
+            run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+        else:
+            task_cmd.launch_task(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert allowed == []
 
 
 # ---------------------------------------------------------------------------

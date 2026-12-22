@@ -60,6 +60,9 @@ from vibepod.core.launch import (
     STRICT_NETWORK_LABEL as _STRICT_NETWORK_LABEL,
 )
 from vibepod.core.launch import (
+    STRICT_NETWORK_NAME_LABEL as _STRICT_NETWORK_NAME_LABEL,
+)
+from vibepod.core.launch import (
     agent_custom_volumes as _agent_custom_volumes,
 )
 from vibepod.core.launch import (
@@ -324,17 +327,56 @@ def _extend_write_roots(env: dict[str, str], var: str, paths: list[str | None]) 
 CODEX_OAUTH_CALLBACK_PORT = 1455
 CODEX_OAUTH_FORWARD_PORT = 1456
 
+# Codex's global options that take their value as a separate argument, so the
+# value is not mistaken for the subcommand.
+_CODEX_VALUE_OPTIONS = frozenset(
+    {
+        "-a",
+        "--add-dir",
+        "--ask-for-approval",
+        "-c",
+        "--config",
+        "-C",
+        "--cd",
+        "--disable",
+        "--enable",
+        "-i",
+        "--image",
+        "--local-provider",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+    },
+)
+
+
+def _codex_positionals(args: list[str]) -> list[str]:
+    """Codex arguments without options: the subcommand comes first, if any."""
+    positionals: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg in _CODEX_VALUE_OPTIONS:
+            next(rest, None)
+        elif not arg.startswith("-"):
+            positionals.append(arg)
+    return positionals
+
 
 def _is_codex_oauth_login(agent: str, passthrough_args: list[str]) -> bool:
     """True when this is a `codex login` OAuth flow needing the localhost callback.
 
     The device-code and API-key flows don't use the callback, so they skip the
-    port publishing and forwarder.
+    port publishing and forwarder. Neither do `codex login status`, other
+    subcommands such as `codex mcp login`, or a prompt that is just "login".
     """
-    if agent != "codex" or "login" not in passthrough_args:
+    # Exactly `login`: a second positional is a subcommand of it, like `status`.
+    if agent != "codex" or _codex_positionals(passthrough_args) != ["login"]:
         return False
 
-    non_oauth_flags = ("--device-auth", "--with-api-key")
+    non_oauth_flags = ("--device-auth", "--with-api-key", "--help", "-h")
     return not any(
         arg == flag or arg.startswith(f"{flag}=")
         for arg in passthrough_args
@@ -774,6 +816,34 @@ def run(
         )
         raise typer.Exit(1)
 
+    agent_cfg = config.get("agents", {}).get(selected_agent, {})
+    # The flag replaces the resolved config list, mirroring the config chain's
+    # list-replace semantics (defaults -> global -> project -> CLI), so the
+    # replaced config list is never parsed or validated when the flag is given.
+    agent_ports: dict[str, Any] | None
+    if publish:
+        agent_ports = _publish_port_bindings(publish, source="--publish") or None
+    else:
+        agent_ports = _agent_port_bindings(selected_agent, agent_cfg) or None
+    codex_oauth_login = _is_codex_oauth_login(selected_agent, passthrough_args)
+    # Checked before the allow-dir prompt and before Docker is touched, so a
+    # refused launch leaves nothing behind.
+    try:
+        strict = _strict_network_requested(config, strict_network)
+        if strict and codex_oauth_login:
+            raise ValueError(
+                "`codex login` publishes its OAuth callback port, which strict network "
+                "mode cannot do. Log in once with `vp run codex --no-strict-network login`.",
+            )
+        if strict:
+            _check_strict_launch(
+                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
+                ports=agent_ports,
+            )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
     if not is_dir_allowed(workspace_path):
         allow_hint = (
             f"'{workspace_path}' is not in the allowed directories list. "
@@ -809,7 +879,6 @@ def run(
         else:
             warning(f"'{workspace_path}' allowed for this run only; not added to the allow list.")
 
-    agent_cfg = config.get("agents", {}).get(selected_agent, {})
     spec = get_agent_spec(selected_agent)
 
     acp_workspace_mount: str | None = None
@@ -845,7 +914,6 @@ def run(
             "compatibility-breaking changes. The default image pins an exact "
             "harness version.",
         )
-    codex_oauth_login = _is_codex_oauth_login(selected_agent, passthrough_args)
     init_commands = _agent_init_commands(selected_agent, agent_cfg)
     merged_env = {
         **_host_identity_env(),
@@ -855,14 +923,6 @@ def run(
         **_parse_env_pairs(env or []),
         **provider_env,
     }
-    # The flag replaces the resolved config list, mirroring the config chain's
-    # list-replace semantics (defaults -> global -> project -> CLI), so the
-    # replaced config list is never parsed or validated when the flag is given.
-    agent_ports: dict[str, Any] | None
-    if publish:
-        agent_ports = _publish_port_bindings(publish, source="--publish") or None
-    else:
-        agent_ports = _agent_port_bindings(selected_agent, agent_cfg) or None
     # Unlike --publish, -v adds to the configured list: a flag entry only
     # replaces the configured entry mounted at the same container path.
     # Config paths are relative to the workspace, flag paths to the shell cwd.
@@ -907,23 +967,6 @@ def run(
             f"http://localhost:{CODEX_OAUTH_CALLBACK_PORT}/auth/callback "
             "(open the URL Codex prints in your host browser)",
         )
-
-    # Checked before Docker is touched, so a refused launch leaves nothing behind.
-    try:
-        strict = _strict_network_requested(config, strict_network)
-        if strict and codex_oauth_login:
-            raise ValueError(
-                "`codex login` publishes its OAuth callback port, which strict network "
-                "mode cannot do. Log in once with `vp run codex --no-strict-network login`.",
-            )
-        if strict:
-            _check_strict_launch(
-                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
-                ports=agent_ports,
-            )
-    except ValueError as exc:
-        error(str(exc))
-        raise typer.Exit(1) from exc
 
     if (
         selected_agent == "claude"
@@ -1250,6 +1293,7 @@ def run(
         launch_labels["vibepod.proxy-policy"] = proxy_policy_id
     if strict:
         launch_labels[_STRICT_NETWORK_LABEL] = "true"
+        launch_labels[_STRICT_NETWORK_NAME_LABEL] = agent_network
     auto_remove = bool(config.get("auto_remove", True))
     try:
         container = manager.run_agent(
