@@ -43,6 +43,8 @@ from vibepod.core.herdr import (
 from vibepod.core.image_metadata import collect_image_metadata
 from vibepod.core.launch import (
     PROXY_CA_MOUNT_PATH,
+    STRICT_NETWORK_LABEL,
+    STRICT_NETWORK_NAME_LABEL,
     agent_custom_volumes,
     agent_extra_volumes,
     agent_init_commands,
@@ -50,14 +52,17 @@ from vibepod.core.launch import (
     apply_overlay_if_enabled,
     apply_proxy_env,
     check_custom_volume_targets,
+    check_strict_launch,
     get_container_ip,
     host_identity_env,
     host_user,
     init_entrypoint,
     materialize_launch_policy,
     parse_env_pairs,
+    prepare_strict_network,
     provision_proxy,
     read_claude_stored_token,
+    strict_network_requested,
     terminal_env_defaults,
     update_container_mapping,
 )
@@ -345,6 +350,15 @@ def task_create_command(
         str | None,
         typer.Option("--profile", help="Credential profile to use (see `vp profile list`)"),
     ] = None,
+    strict_network: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-network/--no-strict-network",
+            help="Confine the container to an internal network whose only way out is "
+            "the proxy (default: proxy.strict)",
+            show_default=False,
+        ),
+    ] = None,
     provider: Annotated[
         list[str] | None,
         typer.Option(
@@ -370,6 +384,7 @@ def task_create_command(
         profile=profile,
         provider_names=provider,
         passthrough_args=_context_args(ctx),
+        strict_network=strict_network,
     )
 
 
@@ -486,6 +501,7 @@ def launch_task(
     extra_mounts: list[tuple[str, str, str]] | None = None,
     allow_check_path: Path | None = None,
     forbidden_env_values: Collection[str] = (),
+    strict_network: bool | None = None,
 ) -> LaunchedTask:
     """Starts a headless agent task and records it, without waiting for it.
 
@@ -575,6 +591,29 @@ def launch_task(
         )
         raise typer.Exit(1)
 
+    agent_ports = agent_port_bindings(selected, agent_cfg) or None
+    if agent_ports and spec.web_container_port is not None:
+        # The headless profile serves no web UI; publishing the web port would
+        # collide with a concurrently running `vp run <agent>` (or a second
+        # concurrent task) already holding the host port. Drop only the web
+        # port binding — user-configured extra ports stay published.
+        web_port = str(spec.web_container_port)
+        agent_ports = {
+            key: value for key, value in agent_ports.items() if key.split("/", 1)[0] != web_port
+        } or None
+    # Checked before the allow-dir prompt and before Docker is touched, so a
+    # refused launch leaves nothing behind.
+    try:
+        strict = strict_network_requested(config, strict_network)
+        if strict:
+            check_strict_launch(
+                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
+                ports=agent_ports,
+            )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
     if not is_dir_allowed(allowed_path):
         if not sys.stdin.isatty():
             error(
@@ -595,16 +634,6 @@ def launch_task(
             raise typer.Exit(1) from exc
 
     init_commands = agent_init_commands(selected, agent_cfg)
-    agent_ports = agent_port_bindings(selected, agent_cfg) or None
-    if agent_ports and spec.web_container_port is not None:
-        # The headless profile serves no web UI; publishing the web port would
-        # collide with a concurrently running `vp run <agent>` (or a second
-        # concurrent task) already holding the host port. Drop only the web
-        # port binding — user-configured extra ports stay published.
-        web_port = str(spec.web_container_port)
-        agent_ports = {
-            key: value for key, value in agent_ports.items() if key.split("/", 1)[0] != web_port
-        } or None
     custom_volumes = agent_custom_volumes(selected, agent_cfg, base_dir=workspace_path)
     merged_env = {
         **host_identity_env(),
@@ -676,6 +705,15 @@ def launch_task(
 
     network_name = str(config.get("network", "vibepod-network"))
     manager.ensure_network(network_name)
+    # The network the agent itself joins; the proxy always keeps network_name.
+    agent_network = network_name
+    if strict:
+        try:
+            agent_network = prepare_strict_network(manager, network_name, extra_network=network)
+        except (DockerClientError, ValueError) as exc:
+            error(str(exc))
+            raise typer.Exit(1) from exc
+        info(f"Strict network mode: joining internal network {agent_network}")
 
     agent_auto_pull = agent_cfg.get("auto_pull")
     auto_pull_enabled = (
@@ -840,6 +878,7 @@ def launch_task(
                     ca_dir=actual_ca_dir,
                     network=network_name,
                     auto_clean=bool(config.get("auto_clean", True)),
+                    strict=strict,
                 )
                 proxy_policy_id = materialize_launch_policy(
                     manager,
@@ -874,6 +913,9 @@ def launch_task(
             launch_labels["vibepod.provider"] = ",".join(provider_names)
         if proxy_policy_id is not None:
             launch_labels["vibepod.proxy-policy"] = proxy_policy_id
+        if strict:
+            launch_labels[STRICT_NETWORK_LABEL] = "true"
+            launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
         try:
             container = manager.run_agent(
                 agent=selected,
@@ -886,7 +928,7 @@ def launch_task(
                 auto_remove=False,  # tasks keep the container so logs/exit survive
                 name=name,
                 version=__version__,
-                network=network_name,
+                network=agent_network,
                 ports=agent_ports,
                 extra_volumes=extra_volumes,
                 platform=spec.platform,
@@ -908,7 +950,7 @@ def launch_task(
                 print(recent)
             raise typer.Exit(1)
 
-        if network and network != network_name:
+        if network and network != agent_network:
             try:
                 manager.connect_network(container, network)
                 info(f"Connected to additional network: {network}")
@@ -916,7 +958,8 @@ def launch_task(
                 warning(str(exc))
 
         if proxy_db_path is not None:
-            container_ip = get_container_ip(container, network_name)
+            # The proxy sees the address on the network the agent reaches it over.
+            container_ip = get_container_ip(container, agent_network)
             if container_ip:
                 mapping_path = proxy_db_path.parent / "containers.json"
                 update_container_mapping(
@@ -1024,6 +1067,7 @@ def task_create(
     provider_names: list[str] | None = None,
     passthrough_args: list[str] | None = None,
     deprecated_alias: bool = False,
+    strict_network: bool | None = None,
 ) -> None:
     """Start an agent task in the background and print its id.
 
@@ -1050,6 +1094,7 @@ def task_create(
         profile=profile,
         provider_names=provider_names,
         passthrough_args=passthrough_args,
+        strict_network=strict_network,
     )
     record = launched.record
     container = launched.container

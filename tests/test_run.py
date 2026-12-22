@@ -758,7 +758,7 @@ def _ports_config(agent: str, ports) -> dict:
         "auto_remove": True,
         "network": "vibepod-network",
         "agents": {agent: agent_cfg},
-        "proxy": {"enabled": False},
+        "proxy": {"enabled": False, "strict": False},
         "logging": {"enabled": False},
     }
 
@@ -1498,6 +1498,16 @@ def test_is_codex_oauth_login_detection() -> None:
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--device-auth=true"]) is False
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--with-api-key"]) is False
     assert run_cmd._is_codex_oauth_login("codex", ["login", "--with-api-key=secret"]) is False
+    # global options, with or without a separate value, may precede the subcommand
+    assert run_cmd._is_codex_oauth_login("codex", ["-c", "a=b", "login"]) is True
+    assert run_cmd._is_codex_oauth_login("codex", ["--search", "login"]) is True
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "-c", "a=b"]) is True
+    # "login" that is not the subcommand, and login invocations without a callback
+    assert run_cmd._is_codex_oauth_login("codex", ["exec", "login"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["mcp", "login", "server"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["-m", "login"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "status"]) is False
+    assert run_cmd._is_codex_oauth_login("codex", ["login", "--help"]) is False
     # non-login codex invocations and other agents stay on the normal path
     assert run_cmd._is_codex_oauth_login("codex", []) is False
     assert run_cmd._is_codex_oauth_login("claude", ["login"]) is False
@@ -1906,7 +1916,7 @@ def _make_config(
         "auto_remove": True,
         "network": "vibepod-network",
         "agents": {"claude": agent_cfg},
-        "proxy": {"enabled": False},
+        "proxy": {"enabled": False, "strict": False},
         "logging": {"enabled": False},
     }
 
@@ -3352,6 +3362,9 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
         def pull_image(self, image: str, auto_clean: bool = False) -> None:
             pass
 
+        def find_proxy(self) -> None:
+            return None
+
         def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
             captured["proxy"] = kwargs
 
@@ -3381,6 +3394,7 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
+        "strict": False,
         "image": "vibepod/proxy:0.1",
         "db_path": str(tmp_path / "proxy" / "proxy.db"),
     }
@@ -3462,6 +3476,7 @@ def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> 
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
+        "strict": False,
         "image": "vibepod/proxy:latest",
         "db_path": str(tmp_path / "proxy" / "proxy.db"),
     }

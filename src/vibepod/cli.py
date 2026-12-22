@@ -127,6 +127,15 @@ def run_command(
             help="Also mount the workspace at its absolute host path (/workspace stays mounted)",
         ),
     ] = False,
+    strict_network: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-network/--no-strict-network",
+            help="Confine the container to an internal network whose only way out is "
+            "the proxy (default: proxy.strict)",
+            show_default=False,
+        ),
+    ] = None,
     provider_names: Annotated[
         list[str] | None,
         typer.Option("--provider", help="Temporarily use a global provider"),
@@ -151,6 +160,7 @@ def run_command(
         acp=acp,
         profile=profile,
         workspace_system_path=workspace_system_path,
+        strict_network=strict_network,
         provider_names=provider_names,
         passthrough_args=_context_args(ctx),
     )
@@ -267,6 +277,15 @@ def _register_run_alias(command_name: str, agent_name: str) -> None:
                 "(/workspace stays mounted)",
             ),
         ] = False,
+        strict_network: Annotated[
+            bool | None,
+            typer.Option(
+                "--strict-network/--no-strict-network",
+                help="Confine the container to an internal network whose only way out is "
+                "the proxy (default: proxy.strict)",
+                show_default=False,
+            ),
+        ] = None,
         provider_names: Annotated[
             list[str] | None,
             typer.Option("--provider", help="Temporarily use a global provider"),
@@ -290,6 +309,7 @@ def _register_run_alias(command_name: str, agent_name: str) -> None:
             acp=acp,
             profile=profile,
             workspace_system_path=workspace_system_path,
+            strict_network=strict_network,
             provider_names=provider_names,
             passthrough_args=_context_args(ctx),
         )

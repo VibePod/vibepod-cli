@@ -57,6 +57,12 @@ from vibepod.core.launch import (
     PROXY_CA_MOUNT_PATH as _PROXY_CA_MOUNT_PATH,
 )
 from vibepod.core.launch import (
+    STRICT_NETWORK_LABEL as _STRICT_NETWORK_LABEL,
+)
+from vibepod.core.launch import (
+    STRICT_NETWORK_NAME_LABEL as _STRICT_NETWORK_NAME_LABEL,
+)
+from vibepod.core.launch import (
     agent_custom_volumes as _agent_custom_volumes,
 )
 from vibepod.core.launch import (
@@ -76,6 +82,9 @@ from vibepod.core.launch import (
 )
 from vibepod.core.launch import (
     check_custom_volume_targets as _check_custom_volume_targets,
+)
+from vibepod.core.launch import (
+    check_strict_launch as _check_strict_launch,
 )
 from vibepod.core.launch import (
     get_container_ip as _get_container_ip,
@@ -99,6 +108,9 @@ from vibepod.core.launch import (
     parse_volume_specs as _parse_volume_specs,
 )
 from vibepod.core.launch import (
+    prepare_strict_network as _prepare_strict_network,
+)
+from vibepod.core.launch import (
     prepare_x11_auth as _prepare_x11_auth,
 )
 from vibepod.core.launch import (
@@ -109,6 +121,9 @@ from vibepod.core.launch import (
 )
 from vibepod.core.launch import (
     read_claude_stored_token as _read_claude_stored_token,
+)
+from vibepod.core.launch import (
+    strict_network_requested as _strict_network_requested,
 )
 from vibepod.core.launch import (
     terminal_env_defaults as _terminal_env_defaults,
@@ -312,17 +327,56 @@ def _extend_write_roots(env: dict[str, str], var: str, paths: list[str | None]) 
 CODEX_OAUTH_CALLBACK_PORT = 1455
 CODEX_OAUTH_FORWARD_PORT = 1456
 
+# Codex's global options that take their value as a separate argument, so the
+# value is not mistaken for the subcommand.
+_CODEX_VALUE_OPTIONS = frozenset(
+    {
+        "-a",
+        "--add-dir",
+        "--ask-for-approval",
+        "-c",
+        "--config",
+        "-C",
+        "--cd",
+        "--disable",
+        "--enable",
+        "-i",
+        "--image",
+        "--local-provider",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+    },
+)
+
+
+def _codex_positionals(args: list[str]) -> list[str]:
+    """Codex arguments without options: the subcommand comes first, if any."""
+    positionals: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg in _CODEX_VALUE_OPTIONS:
+            next(rest, None)
+        elif not arg.startswith("-"):
+            positionals.append(arg)
+    return positionals
+
 
 def _is_codex_oauth_login(agent: str, passthrough_args: list[str]) -> bool:
     """True when this is a `codex login` OAuth flow needing the localhost callback.
 
     The device-code and API-key flows don't use the callback, so they skip the
-    port publishing and forwarder.
+    port publishing and forwarder. Neither do `codex login status`, other
+    subcommands such as `codex mcp login`, or a prompt that is just "login".
     """
-    if agent != "codex" or "login" not in passthrough_args:
+    # Exactly `login`: a second positional is a subcommand of it, like `status`.
+    if agent != "codex" or _codex_positionals(passthrough_args) != ["login"]:
         return False
 
-    non_oauth_flags = ("--device-auth", "--with-api-key")
+    non_oauth_flags = ("--device-auth", "--with-api-key", "--help", "-h")
     return not any(
         arg == flag or arg.startswith(f"{flag}=")
         for arg in passthrough_args
@@ -657,6 +711,15 @@ def run(
             help="Also mount the workspace at its absolute host path (/workspace stays mounted)",
         ),
     ] = False,
+    strict_network: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-network/--no-strict-network",
+            help="Confine the container to an internal network whose only way out is "
+            "the proxy (default: proxy.strict)",
+            show_default=False,
+        ),
+    ] = None,
     passthrough_args: list[str] | None = None,
     provider_names: list[str] | None = None,
 ) -> None:
@@ -753,6 +816,34 @@ def run(
         )
         raise typer.Exit(1)
 
+    agent_cfg = config.get("agents", {}).get(selected_agent, {})
+    # The flag replaces the resolved config list, mirroring the config chain's
+    # list-replace semantics (defaults -> global -> project -> CLI), so the
+    # replaced config list is never parsed or validated when the flag is given.
+    agent_ports: dict[str, Any] | None
+    if publish:
+        agent_ports = _publish_port_bindings(publish, source="--publish") or None
+    else:
+        agent_ports = _agent_port_bindings(selected_agent, agent_cfg) or None
+    codex_oauth_login = _is_codex_oauth_login(selected_agent, passthrough_args)
+    # Checked before the allow-dir prompt and before Docker is touched, so a
+    # refused launch leaves nothing behind.
+    try:
+        strict = _strict_network_requested(config, strict_network)
+        if strict and codex_oauth_login:
+            raise ValueError(
+                "`codex login` publishes its OAuth callback port, which strict network "
+                "mode cannot do. Log in once with `vp run codex --no-strict-network login`.",
+            )
+        if strict:
+            _check_strict_launch(
+                proxy_enabled=bool(config.get("proxy", {}).get("enabled", True)),
+                ports=agent_ports,
+            )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
     if not is_dir_allowed(workspace_path):
         allow_hint = (
             f"'{workspace_path}' is not in the allowed directories list. "
@@ -788,7 +879,6 @@ def run(
         else:
             warning(f"'{workspace_path}' allowed for this run only; not added to the allow list.")
 
-    agent_cfg = config.get("agents", {}).get(selected_agent, {})
     spec = get_agent_spec(selected_agent)
 
     acp_workspace_mount: str | None = None
@@ -824,7 +914,6 @@ def run(
             "compatibility-breaking changes. The default image pins an exact "
             "harness version.",
         )
-    codex_oauth_login = _is_codex_oauth_login(selected_agent, passthrough_args)
     init_commands = _agent_init_commands(selected_agent, agent_cfg)
     merged_env = {
         **_host_identity_env(),
@@ -834,14 +923,6 @@ def run(
         **_parse_env_pairs(env or []),
         **provider_env,
     }
-    # The flag replaces the resolved config list, mirroring the config chain's
-    # list-replace semantics (defaults -> global -> project -> CLI), so the
-    # replaced config list is never parsed or validated when the flag is given.
-    agent_ports: dict[str, Any] | None
-    if publish:
-        agent_ports = _publish_port_bindings(publish, source="--publish") or None
-    else:
-        agent_ports = _agent_port_bindings(selected_agent, agent_cfg) or None
     # Unlike --publish, -v adds to the configured list: a flag entry only
     # replaces the configured entry mounted at the same container path.
     # Config paths are relative to the workspace, flag paths to the shell cwd.
@@ -944,12 +1025,26 @@ def run(
 
     network_name = str(config.get("network", "vibepod-network"))
     manager.ensure_network(network_name)
-    extra_network = network or _maybe_select_network(
-        workspace_path,
-        manager,
-        network_name,
-        acp_channel=acp_channel,
-    )
+    # The network the agent itself joins; the proxy always keeps network_name.
+    agent_network = network_name
+    extra_network: str | None
+    if strict:
+        try:
+            agent_network = _prepare_strict_network(manager, network_name, extra_network=network)
+        except (DockerClientError, ValueError) as exc:
+            error(str(exc))
+            raise typer.Exit(1) from exc
+        # No compose-network prompt: it offers routed networks, which would
+        # give the container a way around the proxy.
+        extra_network = network
+        info(f"Strict network mode: joining internal network {agent_network}")
+    else:
+        extra_network = network or _maybe_select_network(
+            workspace_path,
+            manager,
+            network_name,
+            acp_channel=acp_channel,
+        )
 
     agent_auto_pull = agent_cfg.get("auto_pull")
     auto_pull_enabled = (
@@ -1156,6 +1251,7 @@ def run(
                 ca_dir=proxy_ca_dir or proxy_db_path.parent / "mitmproxy",
                 network=network_name,
                 auto_clean=bool(config.get("auto_clean", True)),
+                strict=strict,
             )
             proxy_policy_id = _materialize_launch_policy(
                 manager,
@@ -1195,6 +1291,9 @@ def run(
         launch_labels["vibepod.provider"] = ",".join(provider_names)
     if proxy_policy_id is not None:
         launch_labels["vibepod.proxy-policy"] = proxy_policy_id
+    if strict:
+        launch_labels[_STRICT_NETWORK_LABEL] = "true"
+        launch_labels[_STRICT_NETWORK_NAME_LABEL] = agent_network
     auto_remove = bool(config.get("auto_remove", True))
     try:
         container = manager.run_agent(
@@ -1208,7 +1307,7 @@ def run(
             auto_remove=auto_remove,
             name=name,
             version=__version__,
-            network=network_name,
+            network=agent_network,
             ports=agent_ports,
             extra_volumes=extra_volumes,
             platform=spec.platform,
@@ -1249,14 +1348,15 @@ def run(
 
         Needs a running container: the IP is only known after start.
         """
-        if extra_network and extra_network != network_name:
+        if extra_network and extra_network != agent_network:
             try:
                 manager.connect_network(container, extra_network)
                 info(f"Connected to additional network: {extra_network}")
             except DockerClientError as exc:
                 warning(str(exc))
         if proxy_db_path is not None:
-            container_ip = _get_container_ip(container, network_name)
+            # The proxy sees the address on the network the agent reaches it over.
+            container_ip = _get_container_ip(container, agent_network)
             if container_ip:
                 mapping_path = proxy_db_path.parent / "containers.json"
                 mapping_updated = _update_container_mapping(

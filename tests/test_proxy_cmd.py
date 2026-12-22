@@ -46,6 +46,8 @@ class _FakeManager:
 
 def _patch_common(monkeypatch, events: list[str], config: dict, updated: bool = True) -> None:
     monkeypatch.setattr(proxy_cmd, "DockerManager", lambda: _FakeManager(events, updated))
+    # These cover the open proxy; strict mode has its own tests in test_strict_network.py.
+    config.setdefault("proxy", {}).setdefault("strict", False)
     monkeypatch.setattr(proxy_cmd, "get_config", lambda: config)
     monkeypatch.setattr(
         proxy_cmd,

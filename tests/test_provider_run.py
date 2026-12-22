@@ -46,6 +46,7 @@ def test_temporary_provider_reaches_container_and_legacy_is_preserved(
     )
     config = _default_config()
     config["proxy"]["enabled"] = False
+    config["proxy"]["strict"] = False
     if with_init:
         config["agents"][agent]["init"] = ["echo initialization"]
     config["llm"] = {
@@ -124,6 +125,7 @@ def test_explicit_model_passthrough_wins_over_provider_default(monkeypatch, tmp_
     )
     config = _default_config()
     config["proxy"]["enabled"] = False
+    config["proxy"]["strict"] = False
     manager = MagicMock()
     manager.is_rootless_podman.return_value = False
     manager.supports_host_socket_mounts.return_value = False
@@ -204,6 +206,7 @@ def test_new_agents_provider_reaches_container(monkeypatch, tmp_path, agent):
     )
     config = _default_config()
     config["proxy"]["enabled"] = False
+    config["proxy"]["strict"] = False
     config["llm"] = {
         "enabled": True,
         "base_url": "https://old.example",
@@ -280,6 +283,7 @@ def test_acp_provider_rejected_for_all_wrapped_agents(monkeypatch, tmp_path):
     save_provider(Provider("hosted", "openai-chat", "https://example.com/v1", models=("m",)))
     config = _default_config()
     config["proxy"]["enabled"] = False
+    config["proxy"]["strict"] = False
     manager = MagicMock()
     monkeypatch.setattr(run, "DockerManager", lambda: manager)
     monkeypatch.setattr(run, "get_config", lambda: config)
