@@ -3352,6 +3352,9 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
         def pull_image(self, image: str, auto_clean: bool = False) -> None:
             pass
 
+        def find_proxy(self) -> None:
+            return None
+
         def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
             captured["proxy"] = kwargs
 

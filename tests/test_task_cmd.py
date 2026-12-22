@@ -79,6 +79,9 @@ class _CapturingDockerManager:
     def pull_image(self, image: str, auto_clean: bool = False) -> None:
         pass
 
+    def find_proxy(self) -> None:
+        return None
+
     def ensure_proxy(self, **kwargs) -> None:
         pass
 

@@ -508,6 +508,9 @@ class _StrictManager:
     def clean_untagged_images(self) -> int:
         return 0
 
+    def find_proxy(self) -> Any:
+        return None
+
     def ensure_proxy(self, **kwargs: Any) -> Any:
         self.proxy_kwargs = kwargs
         return self.proxy
@@ -687,6 +690,34 @@ def test_a_replaced_proxy_rejoins_the_internal_networks_of_other_projects(strict
     assert "team-a-internal" in attached
     assert attached.count("team-b-internal") == (1 if strict else 0)
     assert "team-b" not in attached  # only internal networks are restored
+
+
+@pytest.mark.parametrize("image", ["vibepod/proxy:latest", "vibepod/proxy:0.1"])
+def test_a_restarted_proxy_rejoins_the_internal_networks_of_other_projects(image: str) -> None:
+    """`ensure_proxy` replaces a stopped proxy even when no newer image was pulled."""
+    manager = _ReplacingManager(["team-a-internal"], networks={"team-a-internal": True})
+    manager.pull_if_newer = lambda image, auto_clean=False: False  # type: ignore[method-assign]
+    ensure_proxy = manager.ensure_proxy
+
+    def replace_stopped(**kwargs: Any) -> Any:
+        manager.old_proxy = None  # the old container, and its memberships, are gone
+        return ensure_proxy(**kwargs)
+
+    manager.ensure_proxy = replace_stopped  # type: ignore[method-assign]
+
+    launch.provision_proxy(
+        manager,
+        image=image,
+        db_path=Path("/tmp/proxy.db"),
+        ca_dir=Path("/tmp/ca"),
+        network="team-b",
+        auto_clean=False,
+        strict=True,
+    )
+
+    assert manager.removed == []  # left to ensure_proxy
+    attached = [name for _, name, _ in manager.proxy_attached]
+    assert attached == ["team-b-internal", "team-a-internal"]
 
 
 def test_a_replaced_proxy_does_not_recreate_a_removed_internal_network() -> None:

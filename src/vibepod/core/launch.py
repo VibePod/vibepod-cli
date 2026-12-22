@@ -736,18 +736,19 @@ def provision_proxy(
     internal network the old one served, so strict agents started from other
     projects keep their way out.
     """
-    restore: list[str] = []
-    if _is_latest_tag(image):
-        if manager.pull_if_newer(image, auto_clean=False):
-            manager.require_proxy_image(image, policy_schema)
-            existing = manager.find_proxy()
-            if existing:
-                # Including a *running* proxy: ensure_proxy returns one as-is,
-                # so leaving it would keep serving the superseded image for the
-                # life of the container. remove_proxy tolerates a concurrent
-                # launch removing it first.
-                restore = _strict_memberships(existing)
-                manager.remove_proxy(existing)
+    refreshed = _is_latest_tag(image) and manager.pull_if_newer(image, auto_clean=False)
+    if refreshed:
+        manager.require_proxy_image(image, policy_schema)
+    # Read after the (slow) pull and before anything is removed: ensure_proxy
+    # itself replaces a stopped proxy, so an image refresh is not the only case.
+    existing = manager.find_proxy()
+    restore = _strict_memberships(existing)
+    if refreshed and existing:
+        # Including a *running* proxy: ensure_proxy returns one as-is, so
+        # leaving it would keep serving the superseded image for the life of
+        # the container. remove_proxy tolerates a concurrent launch removing
+        # it first.
+        manager.remove_proxy(existing)
     container = manager.ensure_proxy(
         image=image,
         db_path=db_path,

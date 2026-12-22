@@ -494,17 +494,19 @@ VibePod starts a `vibepod-proxy` container alongside every agent. It acts as an 
 
 The proxy is reachable inside the Docker network as `http://vibepod-proxy:8080`. It is not published on a host port.
 
-To disable the proxy globally:
+[Strict network mode](#strict-network-mode), on by default, needs the proxy, so
+turn both off together. To disable the proxy globally:
 
 ```yaml
 proxy:
   enabled: false
+  strict: false
 ```
 
 Or at runtime:
 
 ```bash
-VP_PROXY_ENABLED=false vp run claude
+VP_PROXY_ENABLED=false VP_PROXY_STRICT=false vp run claude
 ```
 
 !!! note "Podman users"
