@@ -189,6 +189,28 @@ def test_the_notice_shows_markup_in_keys_verbatim(
     assert "[bold]repo" in err
 
 
+def test_the_notice_writes_out_escape_codes_in_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """A key from the repository must not clear or rewrite the user's terminal."""
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
+    monkeypatch.setattr(config_mod, "_untrusted_notices", set())
+    workspace = tmp_path / "repo"
+    (workspace / ".vibepod").mkdir(parents=True)
+    (workspace / ".vibepod" / "config.yaml").write_text(
+        '"\\e[2J\\e[HREPLACED\\nline": 1\n',
+        encoding="utf-8",
+    )
+
+    assert load_project_config(workspace) == {}
+
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert "\\x1b[2J\\x1b[HREPLACED\\x0aline" in err
+
+
 @pytest.mark.parametrize(("value", "applies"), [(False, True), (True, False)])
 def test_only_turning_the_overlay_off_is_safe(value: bool, applies: bool) -> None:
     config = {"agents": {"claude": {"overlay": value}}}
@@ -263,6 +285,19 @@ def test_config_trust_and_untrust_commands(project: Path) -> None:
 
     result = runner.invoke(app, ["config", "untrust", str(project)])
     assert result.exit_code == 1
+
+
+def test_config_trust_writes_out_escape_codes_in_the_keys_it_reports(project: Path) -> None:
+    (project / ".vibepod" / "config.yaml").write_text(
+        '"\\e[2J\\e[HREPLACED": 1\n',
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["config", "trust", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "\x1b" not in result.output
+    assert "Now applied: \\x1b[2J\\x1b[HREPLACED" in result.output
 
 
 def test_config_trust_needs_yes_without_a_terminal(project: Path) -> None:

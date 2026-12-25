@@ -19,6 +19,7 @@ from vibepod.constants import (
     PROJECT_CONFIG_FILE,
 )
 from vibepod.core import project_trust
+from vibepod.utils.console import visible
 
 
 def get_config_root() -> Path:
@@ -384,6 +385,11 @@ _stderr_console = Console(stderr=True)
 _untrusted_notices: set[tuple[str, str]] = set()
 
 
+def _shown(text: str) -> str:
+    """Return a key name or path from a project, safe to print with markup."""
+    return escape(visible(text, multiline=False))
+
+
 def _load_project_yaml(path: Path) -> dict[str, Any]:
     """Load a project config; untrusted, only the keys that are safe without trust.
 
@@ -408,9 +414,9 @@ def _load_project_yaml(path: Path) -> dict[str, Any]:
                 f" and {len(dropped) - 6} more" if len(dropped) > 6 else ""
             )
             _stderr_console.print(
-                f"[yellow]Not applying {escape(shown)} from {escape(str(path))}: this "
+                f"[yellow]Not applying {_shown(shown)} from {_shown(str(path))}: this "
                 "project config is not trusted. Review it, then run "
-                f"`vp config trust {escape(str(project_dir))}`.[/yellow]",
+                f"`vp config trust {_shown(str(project_dir))}`.[/yellow]",
                 highlight=False,
                 soft_wrap=True,
             )

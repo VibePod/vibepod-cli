@@ -28,7 +28,7 @@ from vibepod.core.config import (
     get_global_config_path,
     get_project_config_path,
 )
-from vibepod.utils.console import console, error, info, success, warning
+from vibepod.utils.console import console, error, info, success, visible, warning
 
 app = typer.Typer(help="Manage configuration")
 
@@ -233,34 +233,17 @@ def _project_config_for(directory: Path | None) -> Path:
 _SHOWN_FILE_LIMIT = 64 * 1024
 
 
-def _visible(text: str) -> str:
-    """Return *text* with every character a terminal would not show as itself escaped.
-
-    Escape sequences could erase or rewrite the lines around them, and a lone
-    carriage return or a Unicode line separator ends a YAML line where the
-    terminal shows none, so they are written out (``\\x1b``, ``\\u2028``).
-    """
-    shown: list[str] = []
-    for index, char in enumerate(text):
-        if char in "\n\t" or char.isprintable():
-            shown.append(char)
-        elif char == "\r" and text[index + 1 : index + 2] == "\n":
-            continue
-        elif ord(char) < 0x100:
-            shown.append(f"\\x{ord(char):02x}")
-        elif ord(char) < 0x10000:
-            shown.append(f"\\u{ord(char):04x}")
-        else:
-            shown.append(f"\\U{ord(char):08x}")
-    return "".join(shown)
+def _shown(text: str) -> str:
+    """Return a one-line name or path from the project, safe to print with markup."""
+    return escape(visible(text, multiline=False))
 
 
 def _show_title(title: str) -> None:
-    console.print(f"[bold]{escape(_visible(title))}[/bold]")
+    console.print(f"[bold]{escape(visible(title))}[/bold]")
 
 
 def _show_text(text: str) -> None:
-    console.print(_visible(text.rstrip("\n")), markup=False, highlight=False, emoji=False)
+    console.print(visible(text.rstrip("\n")), markup=False, highlight=False, emoji=False)
     console.print()
 
 
@@ -281,7 +264,7 @@ def _show_project(
         keys = project_trust.untrusted_keys(loaded)
         if keys:
             console.print(
-                f"Applies only once trusted: {escape(_visible(', '.join(keys)))}",
+                f"Applies only once trusted: {_shown(', '.join(keys))}",
                 highlight=False,
             )
             console.print()
@@ -317,7 +300,7 @@ def trust(
     """
     project_path = _project_config_for(directory)
     project_dir = _project_dir(project_path)
-    shown_path = escape(str(project_path))
+    shown_path = _shown(str(project_path))
     try:
         content: bytes | None = project_path.read_bytes()
     except FileNotFoundError:
@@ -342,7 +325,7 @@ def trust(
         error(f"Could not read the project overlay: {escape(str(exc))}")
         raise typer.Exit(1) from exc
     if content is None and not contexts:
-        error(f"No project config or overlay in {escape(str(project_dir))}")
+        error(f"No project config or overlay in {_shown(str(project_dir))}")
         raise typer.Exit(1)
 
     if not yes:
@@ -351,8 +334,8 @@ def trust(
             raise typer.Exit(1)
         _show_project(project_path, content, loaded, contexts)
         typer.confirm(
-            f"Trust this for {_visible(str(project_dir))}? Agents launched there get these "
-            "settings and run in the overlay image.",
+            f"Trust this for {visible(str(project_dir), multiline=False)}? Agents launched "
+            "there get these settings and run in the overlay image.",
             abort=True,
         )
 
@@ -366,12 +349,12 @@ def trust(
     except (OSError, project_trust.TrustStoreError) as exc:
         error(f"Could not update the trusted project list: {escape(str(exc))}")
         raise typer.Exit(1) from exc
-    success(f"Trusted: {escape(str(project_dir))}")
+    success(f"Trusted: {_shown(str(project_dir))}")
     keys = project_trust.untrusted_keys(loaded)
     if keys:
-        info(f"Now applied: {escape(', '.join(keys))}")
+        info(f"Now applied: {_shown(', '.join(keys))}")
     for context in contexts:
-        info(f"Overlay now built: {escape(str(context.dockerfile))}")
+        info(f"Overlay now built: {_shown(str(context.dockerfile))}")
     info("Trust again with `vp config trust` after any change to them.")
 
 
@@ -390,9 +373,9 @@ def untrust(
         error(f"Could not update the trusted project list: {escape(str(exc))}")
         raise typer.Exit(1) from exc
     if removed:
-        success(f"No longer trusted: {escape(str(project_dir))}")
+        success(f"No longer trusted: {_shown(str(project_dir))}")
     else:
-        error(f"Not trusted: {escape(str(project_dir))}")
+        error(f"Not trusted: {_shown(str(project_dir))}")
         raise typer.Exit(1)
 
 
