@@ -38,6 +38,7 @@ SUPPORTED_AGENTS = (
     "junie",
     "cursor",
     "warp",
+    "blablador",
 )
 
 AGENT_SHORTCUTS: dict[str, str] = {
@@ -59,6 +60,7 @@ AGENT_SHORTCUTS: dict[str, str] = {
     "ju": "junie",
     "cu": "cursor",
     "w": "warp",
+    "b": "blablador",
 }
 
 #: Former canonical agent ids. Existing state (config keys, overlay dirs,
@@ -76,6 +78,9 @@ AGENT_ALIASES: dict[str, str] = {
     "qwen-cli": "qwen",
     "deepseek": "dsh",
     "deepseek-harness": "dsh",
+    # Upstream calls the product Blablador and its binary `bla` (as does the
+    # issue that added it), so the command name is accepted as an alias.
+    "bla": "blablador",
 }
 
 
@@ -109,6 +114,7 @@ IMAGE_OVERRIDE_ENV_KEYS: tuple[str, ...] = (
     "VP_IMAGE_JUNIE",
     "VP_IMAGE_CURSOR",
     "VP_IMAGE_WARP",
+    "VP_IMAGE_BLABLADOR",
     "VP_DATASETTE_IMAGE",
     "VP_PROXY_IMAGE",
     "VP_SKILLS_ENGINE_IMAGE",
@@ -210,6 +216,10 @@ def get_default_images() -> dict[str, str]:
         "warp": os.environ.get(
             "VP_IMAGE_WARP",
             f"{os.environ.get('VP_IMAGE_NAMESPACE', 'vibepod')}/warp:latest",
+        ),
+        "blablador": os.environ.get(
+            "VP_IMAGE_BLABLADOR",
+            f"{os.environ.get('VP_IMAGE_NAMESPACE', 'vibepod')}/blablador:latest",
         ),
         "datasette": os.environ.get(
             "VP_DATASETTE_IMAGE",

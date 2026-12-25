@@ -188,6 +188,32 @@ def test_warp_spec_matches_container_contract() -> None:
     assert spec.preview is False
 
 
+def test_blablador_spec_matches_container_contract() -> None:
+    spec = get_agent_spec("blablador")
+    assert spec.id == "blablador"
+    assert spec.provider == "helmholtz"
+    assert spec.image == DEFAULT_IMAGES["blablador"]
+    assert spec.config_subdir == "blablador"
+    assert spec.command == ["bla"]
+    assert spec.config_mount_path == "/config"
+    # No Secret Service in the pod; the image pins its release.
+    assert spec.extra_env == {
+        "HOME": "/config",
+        "BLABLADOR_NO_KEYRING": "1",
+        "BLA_NO_UPDATE_CHECK": "1",
+    }
+    assert spec.ikwid_args == ["--mode", "yolo"]
+    # JSON mode turns approval prompts down instead of waiting on the TTY, and
+    # the prompt goes after `--` because bla reads every "-" word as an option.
+    assert spec.headless_prefix == ["--json"]
+    assert spec.headless_options_before_prompt is True
+    assert spec.headless_command is None
+    assert spec.acp_command == ["bla", "acp"]
+    assert spec.llm_env_map is None
+    assert spec.llm_model_args is None
+    assert spec.preview is False
+
+
 def test_dsh_spec_matches_container_contract() -> None:
     spec = get_agent_spec("dsh")
     assert spec.id == "dsh"
@@ -263,6 +289,8 @@ def test_resolve_agent_name_accepts_short_and_full_forms() -> None:
     assert resolve_agent_name("QWEN-CLI") == "qwen"
     assert resolve_agent_name("deepseek") == "dsh"
     assert resolve_agent_name("DEEPSEEK-HARNESS") == "dsh"
+    assert resolve_agent_name("bla") == "blablador"
+    assert resolve_agent_name(" BLA ") == "blablador"
     assert resolve_agent_name("unknown") is None
 
 
@@ -359,6 +387,7 @@ def test_agents_without_llm_env_map() -> None:
         "junie",
         "cursor",
         "warp",
+        "blablador",
     ):
         spec = get_agent_spec(agent)
         assert spec.llm_env_map is None, f"{agent} should not have llm_env_map"
@@ -386,6 +415,7 @@ def test_acp_commands_match_contract() -> None:
         "cline": ["cline", "--acp"],
         "junie": ["junie", "--acp=true"],
         "cursor": ["cursor-agent", "acp"],
+        "blablador": ["bla", "acp"],
     }
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)

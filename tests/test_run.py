@@ -108,6 +108,7 @@ def test_agent_extra_volumes_for_other_agents(tmp_path: Path) -> None:
         "junie",
         "cursor",
         "warp",
+        "blablador",
     ):
         assert run_cmd._agent_extra_volumes(agent, config_dir) == []
 
@@ -929,6 +930,54 @@ def test_warp_launch_preserves_state_and_forwards_arguments(
     # The image's baked-in build must not be shadowed by a self-update staged
     # on the persisted mount.
     assert stub.run_kwargs["env"]["WARP_TUI_DISABLE_AUTOUPDATE"] == "1"
+
+
+@pytest.mark.parametrize("invocation", [["run", "blablador"], ["run", "bla"], ["b"]])
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_blablador_launch_preserves_state_and_forwards_arguments(
+    monkeypatch,
+    _tmp_config_root,
+    invocation,
+    ikwid,
+) -> None:
+    """Every entry point launches bla with persisted HOME and intact arguments."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("blablador", None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            *invocation,
+            "-w",
+            str(workspace),
+            "--detach",
+            *(["--ikwid"] if ikwid else []),
+            "--",
+            "-r",
+            "20261225-120000-a1b2c3",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert stub.run_kwargs is not None
+    assert stub.run_kwargs["command"] == [
+        "bla",
+        *(["--mode", "yolo"] if ikwid else []),
+        "-r",
+        "20261225-120000-a1b2c3",
+    ]
+    assert stub.run_kwargs["config_mount_path"] == "/config"
+    assert Path(stub.run_kwargs["config_dir"]) == (
+        _tmp_config_root / "config" / "agents" / "blablador"
+    )
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    # No Secret Service in the pod: the API key and storage key stay in ~/.bla.
+    assert stub.run_kwargs["env"]["BLABLADOR_NO_KEYRING"] == "1"
+    # The image pins a release; bla must not ask GitHub for a newer one.
+    assert stub.run_kwargs["env"]["BLA_NO_UPDATE_CHECK"] == "1"
 
 
 def test_warp_acp_is_rejected(monkeypatch, _tmp_config_root) -> None:
@@ -3675,6 +3724,7 @@ def test_acp_hermes_maps_host_user_onto_runtime_user_on_rootless_podman(
         ("hermes", ["hermes-acp"]),
         ("cline", ["cline", "--acp"]),
         ("cursor", ["cursor-agent", "acp"]),
+        ("blablador", ["bla", "acp"]),
     ],
 )
 def test_acp_uses_acp_command_and_stdio_container(monkeypatch, _acp_env, agent, command) -> None:
@@ -4230,6 +4280,13 @@ def test_warp_skill_paths_use_shared_agents_dir() -> None:
     from vibepod.commands.run import _agent_skill_paths
 
     assert _agent_skill_paths("warp") == ["/config/.agents/skills"]
+
+
+def test_blablador_skill_paths_use_shared_agents_dir() -> None:
+    """bla reads ~/.agents/skills (besides ~/.bla/skills), and HOME is /config."""
+    from vibepod.commands.run import _agent_skill_paths
+
+    assert _agent_skill_paths("blablador") == ["/config/.agents/skills"]
 
 
 def test_hermes_skill_paths_use_shared_agents_dir() -> None:

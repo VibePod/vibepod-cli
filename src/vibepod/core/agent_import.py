@@ -311,6 +311,44 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # bla keeps its state in ~/.bla (or $BLA_HOME). Sessions and the prompt
+    # history are sealed with a storage key that a desktop keeps in its
+    # keyring; the pod has no keyring, so it reads ~/.bla/.storageKey instead.
+    # The long-term memory lives in ~/.local/share/blablador, shared with the
+    # desktop app and sealed under the same key, and is not imported.
+    "blablador": (
+        ImportEntry(".bla/settings.json", ".bla/settings.json", "settings"),
+        ImportEntry(".bla/AGENTS.md", ".bla/AGENTS.md", "memory"),
+        ImportEntry(".bla/memory", ".bla/memory", "memory"),
+        ImportEntry(".bla/mcp.json", ".bla/mcp.json", "mcp"),
+        ImportEntry(".bla/skills", ".bla/skills", "skills"),
+        ImportEntry(".bla/agent-types", ".bla/agent-types", "skills"),
+        ImportEntry(".bla/recipes", ".bla/recipes", "skills"),
+        ImportEntry(".bla/plugins", ".bla/plugins", "skills"),
+        SHARED_SKILLS,
+        ImportEntry(".bla/sessions", ".bla/sessions", "sessions"),
+        ImportEntry(".bla/history", ".bla/history", "sessions"),
+        ImportEntry(
+            ".bla/.apikey",
+            ".bla/.apikey",
+            "credentials",
+            note=(
+                "With a working keyring bla stores the API key there, so this file "
+                "usually does not exist; run `bla login` inside the pod or set "
+                "BLABLADOR_API_KEY."
+            ),
+        ),
+        ImportEntry(
+            ".bla/.storageKey",
+            ".bla/.storageKey",
+            "credentials",
+            note=(
+                "Unseals imported sessions and history. With a working keyring the "
+                "key is kept there instead, and sealed sessions cannot be read in the pod."
+            ),
+        ),
+        ImportEntry(".bla/telegram.json", ".bla/telegram.json", "credentials"),
+    ),
 }
 
 
@@ -366,6 +404,7 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
     ),
+    "blablador": (AgentRoot(".bla", ".bla", env="BLA_HOME"),),
 }
 
 

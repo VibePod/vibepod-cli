@@ -25,10 +25,11 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
 | `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
+| `blablador` (alias: `bla`) | Helmholtz (JSC) | `vp b` | `vibepod/blablador:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
-resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
-resolve to `vp run dsh`.
+resolves to `vp run qwen`, `vp run deepseek` / `vp run deepseek-harness`
+resolve to `vp run dsh`, and `vp run bla` resolves to `vp run blablador`.
 
 ## DeepSeek Harness (`dsh`) — Web UI agent
 
@@ -250,6 +251,7 @@ also key per-project state by cwd:
 | `copilot` | trusted folders and saved tool approvals; `--continue` likely (unverified) | `COPILOT_HOME` (moves auth too) |
 | `auggie` | `--continue` / `--resume` / `session list` | `--augment-cache-dir` flag |
 | `opencode` | only non-git projects (sessions are keyed by the repo's root commit) | `git init`, or `XDG_DATA_HOME` |
+| `blablador` | `bla -c` and the `bla -r` picker (sessions are keyed by cwd); `bla trust` and **Always** approvals (keyed by the project path) | `BLA_HOME` (moves the API key too) |
 
 Set the env var in the project's `.vibepod/config.yaml` under
 `agents.<agent>.env`, as in the Claude example above. Point it at a
@@ -320,7 +322,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`, `blablador`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), `deepseek` / `deepseek-harness` (→ `dsh`), and `bla` (→ `blablador`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -456,6 +458,7 @@ Use `--ikwid` to enable each agent's built-in auto-approval / permission-skip mo
 | `junie` | `--brave` |
 | `cursor` | `--force` |
 | `warp` | `--auto-approve` |
+| `blablador` | `--mode yolo` |
 
 Example:
 
@@ -584,6 +587,7 @@ Task mode applies a finite timeout by default: **2 hours**. Override it per task
 | `cline` | `cline --act "<prompt>"` |
 | `junie` | `junie --task "<prompt>"` |
 | `cursor` | `cursor-agent --trust -p "<prompt>"` |
+| `blablador` | `bla --json -- "<prompt>"` |
 
 Other agents error with a clear message; support can be added by setting `headless_prefix` (or `headless_command` for agents whose one-shot invocation differs from their interactive command) on their `AgentSpec`.
 
@@ -673,8 +677,8 @@ claude --resume 39bf1a93-ea1f-4b0a-a894-0a662e5a1d4e
 ```
 
 When VibePod recognizes such a hint in the session output (supported for
-Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, and Warp), it
-prints the equivalent VibePod command after the agent exits:
+Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, Warp,
+and Blablador), it prints the equivalent VibePod command after the agent exits:
 
 ```text
 Resume this session with:
@@ -1634,6 +1638,122 @@ automatically.
 VibePod sets `WARP_TUI_DISABLE_AUTOUPDATE=1`. The background self-update would
 otherwise stage each new ~250 MB build into the config mount while the image
 keeps running its own pinned copy.
+
+### Blablador CLI (`bla`)
+
+```bash
+vp run blablador   # or: vp b, vp run bla
+```
+
+The default image is `vibepod/blablador:latest`. Until it is published, build
+the image from `docker/blablador` in
+[vibepod-agents](https://github.com/VibePod/vibepod-agents) and select it
+explicitly. From that repository's checkout:
+
+```bash
+docker build -t vibepod/blablador:local docker/blablador
+VP_IMAGE_BLABLADOR=vibepod/blablador:local vp run blablador
+```
+
+The `:local` tag avoids automatic pulls of `:latest`. The CLI registration
+alone does not install bla; the image must provide `bla` and the `/config`
+state mount described below.
+
+bla is the terminal coding agent of
+[Helmholtz Blablador](https://helmholtz-blablador.fz-juelich.de), the LLM
+service hosted by the Jülich Supercomputing Centre. It is a single Rust binary
+from [surak/blablador-ios](https://github.com/surak/blablador-ios); the image
+pins one release, checks the release's signed checksum list, and tracks new
+releases on GitHub. It talks to Blablador's
+OpenAI-compatible API at `https://api.blablador.fz-juelich.de/v1` and picks
+its model with `-m` or `/model`. It can be pointed at another server through
+`BLABLADOR_ENDPOINT` and `BLABLADOR_MODEL`, but VibePod's global `llm`
+settings and `--provider` do not apply to it. State is persisted under
+`~/.config/vibepod/agents/blablador/`, mounted at `/config` inside the
+container (`HOME=/config`):
+
+| Path in container | Contents |
+|---|---|
+| `/config/.bla/settings.json` | Settings: model, permissions, trusted projects, plugins |
+| `/config/.bla/.apikey`, `/config/.bla/.storageKey` | The API key, and the key that seals sessions and history |
+| `/config/.bla/sessions/`, `/config/.bla/history` | Sealed conversations (resume with `bla -r <id>`) and prompt history |
+| `/config/.bla/AGENTS.md`, `/config/.bla/mcp.json`, `/config/.bla/skills/` | Global instructions, MCP servers and personal skills |
+| `/config/.local/share/blablador/` | Long-term memory, in the desktop app's format |
+
+**Authentication.** Blablador API keys come from the
+[Token Generator](https://token.blablador.fz-juelich.de), where you sign in
+with your institution's account (see
+[getting API access](https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/)).
+Log in once: bla prints an approval link and a code; open the link in the host
+browser and approve, and the key arrives by itself. You can also paste a key
+at the prompt. The key is remembered across runs:
+
+```bash
+vp run blablador -- login
+```
+
+Or pass the key instead of logging in:
+
+```yaml
+agents:
+  blablador:
+    env:
+      BLABLADOR_API_KEY: <your-api-key>
+```
+
+Or per run: `vp run blablador -e BLABLADOR_API_KEY=<your-api-key>`.
+
+**Keyring.** On a desktop bla keeps both keys in the system keyring. A
+container has none, so VibePod sets `BLABLADOR_NO_KEYRING=1` and bla writes
+them to `/config/.bla` with mode `0600` instead, protected by the permissions
+of the config directory like the credential files other agents keep there.
+
+**Proxy and TLS.** bla honours `HTTP_PROXY`/`HTTPS_PROXY` and `SSL_CERT_FILE`
+natively, which VibePod supplies when the proxy is enabled, so its API calls
+show up in the proxy log. Its `web_search` and `read_page` tools are the
+exception: they ignore the proxy on purpose, to check every address they
+connect to themselves. With strict network mode (the default) they cannot
+reach anything; with strict mode off they connect directly and verify against
+the image's system certificates. bla also asks huggingface.co and
+`search.blablador.fz-juelich.de` about the models the endpoint serves; turn
+that off with the `blablador` plugin (`"plugins": {"disabled": ["blablador"]}`
+in `settings.json`), which also drops the image and audio tools.
+
+**IKWID mode.** `--ikwid` adds `--mode yolo`, which runs every tool call
+without asking, including reads of credential files:
+
+```bash
+vp run blablador --ikwid
+vp task create blablador "fix the failing test" --ikwid
+```
+
+**Task mode.** A question on the command line is bla's one-shot mode. Tasks
+run `bla --json -- "<prompt>"`, so `vp task logs` shows JSON lines, the first
+naming the session (`vp run blablador -- -r <id>` carries it on). In JSON mode
+bla turns down every tool call that would ask for approval rather than wait
+for an answer, so tasks that edit files or run commands need `--ikwid` (or
+allow rules in `settings.json`). Log in before the first task, or pass
+`BLABLADOR_API_KEY`: without a key bla starts its login and waits.
+
+```bash
+vp task create blablador "Summarize the README"
+vp task create blablador "explain this repo" -- -m alias-code
+```
+
+Options after `--` go before the prompt, since bla reads every word starting
+with `-` as an option.
+
+**Editor integration.** `bla acp` is a built-in ACP server, so
+`vp run blablador --acp` works in any ACP editor — see the
+[ACP docs](../acp.md). Log in with `vp run blablador -- login` first; the
+adapter reuses that key.
+
+**Skills.** bla scans `~/.agents/skills/` (as well as `~/.bla/skills/` and
+`~/.claude/skills/`), so skills installed via `vp skills` are mounted at
+`/config/.agents/skills/<id>` and picked up automatically.
+
+VibePod sets `BLA_NO_UPDATE_CHECK=1`. Upstream publishes new releases several
+times a week, and the image keeps running the one it pins.
 
 ## Hermes Agent (`hermes`) — developer preview
 

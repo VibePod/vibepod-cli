@@ -73,9 +73,10 @@ needs `--with-credentials` as well.
 | `junie`    | `~/.junie` (or `$JUNIE_HOME`)                          |
 | `cursor`   | `~/.cursor`, `~/.config/cursor`                        |
 | `warp`     | `~/.config/warp-terminal/cli`, `~/.warp/custom_model_routers` |
+| `blablador` | `~/.bla` (or `$BLA_HOME`)                             |
 
-Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor and Warp also read skills from the
-shared `~/.agents/skills` directory, so their import copies it too (category
+Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor, Warp and Blablador also read skills
+from the shared `~/.agents/skills` directory, so their import copies it too (category
 `skills`). Freebuff reads that directory as well, but outside its persisted
 config mount, so it is not imported for Freebuff.
 
@@ -92,6 +93,11 @@ IDE, so `vp import cursor` copies only the CLI's own files and never the IDE's
 Warp terminal app, so `vp import warp` copies only the Agent CLI's `cli`
 subdirectory and the custom model routers. On macOS the Agent CLI keeps its
 settings in `~/.warp_cli` instead, which is not imported.
+
+The Blablador CLI honours `BLA_HOME` the same way. Its long-term memory lives
+in `~/.local/share/blablador`, shared with the Blablador desktop app, and is
+not imported; facts still kept in the old `~/.bla/memory` files are, and bla
+moves them into the pod's memory on first use.
 
 ## Profiles
 
@@ -162,6 +168,13 @@ the Keychain instead; log in inside the pod when nothing is copied. The Warp
 Agent CLI keeps its login only in the system keychain (Secret Service on Linux,
 Keychain on macOS) on every platform, so there is never a credential file to
 copy: log in inside the pod.
+
+The Blablador CLI writes its API key to `~/.bla/.apikey` only when no keyring
+is available; on a desktop it usually sits in the keyring, so run
+`vp run blablador -- login` or set `BLABLADOR_API_KEY` instead. Its sessions
+and prompt history are sealed with a storage key kept the same way (keyring,
+else `~/.bla/.storageKey`). The pod has no keyring, so imported sessions can
+only be read when `--with-credentials` copies a `~/.bla/.storageKey`.
 
 ## Model providers
 
