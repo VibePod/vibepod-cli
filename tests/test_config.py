@@ -251,6 +251,18 @@ def test_llm_env_overrides(monkeypatch, tmp_path: Path) -> None:
     assert llm["model"] == "llama3"
 
 
+def test_datasette_is_published_on_loopback_by_default(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("VP_DATASETTE_HOST", raising=False)
+    assert get_config()["logging"]["ui_host"] == "127.0.0.1"
+
+
+def test_datasette_host_env_override(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("VP_DATASETTE_HOST", "0.0.0.0")
+    assert get_config()["logging"]["ui_host"] == "0.0.0.0"
+
+
 # ---------------------------------------------------------------------------
 # allow-dir / remove-dir / list-allowed-dirs subcommand tests
 # ---------------------------------------------------------------------------
