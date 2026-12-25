@@ -578,8 +578,8 @@ error.
     The filter controls requests that use the injected proxy. A container can
     override its proxy environment or attempt a direct connection unless a
     separate network-control layer prevents that. VibePod warns when explicit
-    `HTTP_PROXY` or `HTTPS_PROXY` values bypass its identified proxy URL.
-    [Strict network mode](#strict-network-mode) is that layer.
+    `HTTP_PROXY` or `HTTPS_PROXY` values, in either case, bypass its identified
+    proxy URL. [Strict network mode](#strict-network-mode) is that layer.
 
 ### Strict network mode
 
