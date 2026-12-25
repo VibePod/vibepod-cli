@@ -311,10 +311,12 @@ def trust(
     loaded: dict[str, Any] = {}
     if content is not None:
         try:
-            parsed = yaml.safe_load(content.decode("utf-8")) or {}
+            parsed = yaml.safe_load(content.decode("utf-8"))
         except (UnicodeDecodeError, yaml.YAMLError) as exc:
             error(f"Failed to parse project config at {shown_path}: {escape(str(exc))}")
             raise typer.Exit(1) from exc
+        if parsed is None:
+            parsed = {}
         if not isinstance(parsed, dict):
             error(f"Project config must contain a YAML mapping: {shown_path}")
             raise typer.Exit(1)

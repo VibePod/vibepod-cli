@@ -287,6 +287,22 @@ def test_config_trust_and_untrust_commands(project: Path) -> None:
     assert result.exit_code == 1
 
 
+@pytest.mark.parametrize("content", ["[]\n", "false\n", "0\n", "''\n", "- a: 1\n"])
+def test_config_trust_refuses_a_config_that_is_not_a_mapping(
+    project: Path,
+    content: str,
+) -> None:
+    """Such a file has no effect, so trusting it would record a meaningless approval."""
+    path = project / ".vibepod" / "config.yaml"
+    path.write_text(content, encoding="utf-8")
+
+    result = runner.invoke(app, ["config", "trust", "--yes"])
+
+    assert result.exit_code == 1
+    assert "must contain a YAML mapping" in result.output
+    assert not project_trust.is_trusted(config_mod.get_config_root(), project, path.read_bytes())
+
+
 def test_config_trust_writes_out_escape_codes_in_the_keys_it_reports(project: Path) -> None:
     (project / ".vibepod" / "config.yaml").write_text(
         '"\\e[2J\\e[HREPLACED": 1\n',
