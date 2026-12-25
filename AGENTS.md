@@ -66,6 +66,16 @@ The CLI is interactive only (no one-shot mode, no ACP), so the spec has neither
 `headless_prefix` nor `acp_command`. `vp import warp` must never list
 `~/.local/share/keyrings`: on the host that is the user's whole login keyring.
 
+Blablador's image contract is `HOME=/config` with `bla` under `/usr/local/bin`.
+There is no Secret Service in the container, so the spec sets
+`BLABLADOR_NO_KEYRING=1` and bla keeps its API key and the key sealing its
+sessions in `/config/.bla` (`.apikey`, `.storageKey`). `BLA_NO_UPDATE_CHECK=1`
+stops it asking GitHub for newer releases than the one the image pins. Tasks
+run `bla --json -- "<prompt>"`: in text mode a one-shot run reads approval
+answers from the TTY VibePod attaches, so it would wait forever, while JSON
+mode turns down whatever would ask. bla reads every word starting with `-` as
+an option, so the prompt goes after `--`.
+
 ## Interactive attach
 
 Windows attach is a separate code path that Linux CI only reaches through
