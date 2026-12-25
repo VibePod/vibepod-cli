@@ -113,7 +113,7 @@ def apply_overlay_if_enabled(
         error(str(exc))
         raise typer.Exit(1) from exc
     except OSError as exc:
-        error(f"Could not read the project overlay: {escape(str(exc))}")
+        error(f"Could not read or build the project overlay: {escape(str(exc))}")
         raise typer.Exit(1) from exc
 
 

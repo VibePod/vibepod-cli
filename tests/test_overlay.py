@@ -554,7 +554,7 @@ def test_apply_overlay_if_enabled_reports_an_unreadable_overlay(
             no_overlay=False,
             rebuild_overlay=False,
         )
-    assert "Could not read the project overlay" in capsys.readouterr().out
+    assert "Could not read or build the project overlay" in capsys.readouterr().out
 
 
 def test_apply_overlay_if_enabled_respects_no_overlay_flag(
