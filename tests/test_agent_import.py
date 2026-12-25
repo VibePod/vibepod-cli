@@ -154,6 +154,7 @@ _KNOWN_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "cline": (".cline/data/settings/providers.json",),
     "junie": (".junie/secure_credentials.json",),
     "cursor": (".config/cursor/auth.json",),
+    "blablador": (".bla/.apikey", ".bla/.storageKey", ".bla/telegram.json"),
 }
 
 #: Agents that keep no credential file at all: Warp stores its login only in
@@ -245,6 +246,7 @@ _SHARED_SKILLS_AGENTS = {
     "cline",
     "cursor",
     "warp",
+    "blablador",
 }
 
 
@@ -834,6 +836,71 @@ def test_junie_home_relocates_the_junie_directory(tmp_path: Path) -> None:
         ("mcp", ".junie/mcp/mcp.json"),
         ("settings", ".junie/settings.json"),
     ]
+
+
+def test_blablador_import_classifies_the_bla_directory(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    bla = home / ".bla"
+    _write(bla / "settings.json", "{}")
+    _write(bla / "AGENTS.md", "Be brief.\n")
+    _write(bla / "memory" / "USER.md", "Prefers tabs.\n")
+    _write(bla / "mcp.json", "{}")
+    _write(bla / "skills" / "review" / "SKILL.md", "# review\n")
+    _write(bla / "agent-types" / "tester.md", "# tester\n")
+    _write(bla / "sessions" / "20261225-120000-a1b2c3.jsonl", "sealed")
+    _write(bla / "history", "sealed")
+    _write(bla / ".apikey", "key")
+    _write(bla / ".storageKey", "key")
+    _write(bla / "stats.jsonl", "{}")
+    # The desktop app's shared memory store is not bla's to export.
+    _write(home / ".local" / "share" / "blablador" / "memories.json", "sealed")
+
+    plan = plan_import("blablador", home, dest, DEFAULT_CATEGORIES)
+
+    # HOME is the mount, so every file keeps its home-relative path.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("mcp", ".bla/mcp.json"),
+        ("memory", ".bla/AGENTS.md"),
+        ("memory", ".bla/memory/USER.md"),
+        ("settings", ".bla/settings.json"),
+        ("skills", ".bla/agent-types/tester.md"),
+        ("skills", ".bla/skills/review/SKILL.md"),
+    ]
+    assert [p.relative_to(home).as_posix() for p in plan.unclassified] == [".bla/stats.jsonl"]
+    assert any("--with-sessions" in s.reason for s in plan.skipped)
+    assert any("--with-credentials" in s.reason for s in plan.skipped)
+
+    plan = plan_import("blablador", home, dest, DEFAULT_CATEGORIES | {"credentials", "sessions"})
+
+    opted_in = {
+        (f.category, f.dest.relative_to(dest).as_posix())
+        for f in plan.files
+        if f.category in {"credentials", "sessions"}
+    }
+    assert opted_in == {
+        ("credentials", ".bla/.apikey"),
+        ("credentials", ".bla/.storageKey"),
+        ("sessions", ".bla/history"),
+        ("sessions", ".bla/sessions/20261225-120000-a1b2c3.jsonl"),
+    }
+
+
+def test_bla_home_relocates_the_bla_directory(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    custom = tmp_path / "custom-bla"
+    _write(custom / "settings.json", "{}")
+    _write(custom / "mcp.json", "{}")
+    home.mkdir()
+
+    overrides = env_root_overrides("blablador", {"BLA_HOME": str(custom)})
+    plan = plan_import("blablador", home, dest, DEFAULT_CATEGORIES, root_overrides=overrides)
+
+    assert overrides == {".bla": custom.resolve()}
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("mcp", ".bla/mcp.json"),
+        ("settings", ".bla/settings.json"),
+    ]
+    assert scan_host(home, {"BLA_HOME": str(custom)}) == {"blablador": [custom.resolve()]}
 
 
 def test_scan_host_ignores_empty_directories(tmp_path: Path) -> None:

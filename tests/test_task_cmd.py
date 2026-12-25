@@ -134,6 +134,7 @@ def test_headless_prefix_set_for_supported_agents() -> None:
     assert AGENT_SPECS["cline"].headless_prefix == ["--act"]
     assert AGENT_SPECS["junie"].headless_prefix == ["--task"]
     assert AGENT_SPECS["cursor"].headless_prefix == ["--trust", "-p"]
+    assert AGENT_SPECS["blablador"].headless_prefix == ["--json"]
 
 
 def test_headless_prefix_none_for_unsupported_agents() -> None:
@@ -607,6 +608,44 @@ def test_task_create_cursor_trusts_workspace_and_keeps_prompt_intact(
     ]
     assert stub.run_kwargs["env"]["HOME"] == "/config"
     assert stub.run_kwargs["env"]["NODE_USE_ENV_PROXY"] == "1"
+
+
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_task_create_blablador_uses_json_mode_and_ends_options_before_prompt(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    ikwid,
+) -> None:
+    """--json keeps approval prompts from waiting on the task's TTY.
+
+    bla reads every word starting with "-" as an option, so passthrough
+    options come first and the prompt follows `--`.
+    """
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(
+        agent="bla",
+        prompt="- fix the tests",
+        workspace=tmp_path,
+        ikwid=ikwid,
+        passthrough_args=["-m", "alias-code"],
+    )
+
+    assert stub.run_kwargs["command"] == [
+        "bla",
+        *(["--mode", "yolo"] if ikwid else []),
+        "--json",
+        "-m",
+        "alias-code",
+        "--",
+        "- fix the tests",
+    ]
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    assert stub.run_kwargs["env"]["BLABLADOR_NO_KEYRING"] == "1"
+    assert tmp_task_store.list()[0].agent == "blablador"
 
 
 def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(

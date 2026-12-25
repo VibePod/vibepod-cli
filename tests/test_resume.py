@@ -123,6 +123,35 @@ def test_warp_hint_ignores_binary_inside_paths() -> None:
     assert build_resume_hint("warp", "vp run warp -- --resume abc\n") is None
 
 
+BLA_ID = "20261225-223000-a1b2c3"
+
+
+def test_detects_blablador_exit_resume_hint() -> None:
+    output = (
+        "\x1b[2mThe tests pass now.\x1b[0m\r\n"
+        f"Session {BLA_ID} \u00b7 bla -r {BLA_ID} to continue\r\n"
+    )
+    assert build_resume_hint("blablador", output) == f"vp run blablador -- --resume {BLA_ID}"
+
+
+def test_blablador_hint_ignores_placeholders_and_app_chats() -> None:
+    # Help and error texts name `bla -r ID` without the exit line's wording.
+    assert (
+        build_resume_hint(
+            "blablador",
+            "An interactive terminal is required to pick a session. "
+            "Use bla sessions, then bla -r ID.\n",
+        )
+        is None
+    )
+    assert build_resume_hint("blablador", "In the Blablador app (bla -r app:\u2026):\n") is None
+
+
+def test_blablador_hint_ignores_binary_inside_paths() -> None:
+    assert build_resume_hint("blablador", f"/usr/local/bin/bla -r {BLA_ID} to continue\n") is None
+    assert build_resume_hint("blablador", f"vp run blablador -- --resume {BLA_ID}\n") is None
+
+
 def test_detects_freebuff_continue_hint() -> None:
     output = "freebuff --continue conv-42\n"
     assert build_resume_hint("freebuff", output) == "vp run freebuff -- --continue conv-42"

@@ -148,6 +148,17 @@ _HINT_PATTERNS: dict[str, tuple[tuple[re.Pattern[str], Callable[[re.Match[str]],
             _with_id("--resume"),
         ),
     ),
+    # Blablador prints "Session <id> · bla -r <id> to continue" on exit
+    # (cli/src/main.rs). Requiring the trailing "to continue" skips the
+    # "bla -r ID" placeholders in its help and error messages.
+    "blablador": (
+        (
+            re.compile(
+                rf"{_BOUNDARY}bla[ \t]+(?:-r|--resume)[ \t]+({_TOKEN})[ \t]+to[ \t]+continue\b",
+            ),
+            _with_id("--resume"),
+        ),
+    ),
     # Hermes prints both forms on exit (hermes_cli/cli.py):
     #   hermes --resume <session_id>
     #   hermes -c "<session title>"

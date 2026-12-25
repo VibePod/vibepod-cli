@@ -448,6 +448,37 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         # It takes no prompt argument, has no print mode and ships no Agent
         # Client Protocol server.
     ),
+    "blablador": AgentSpec(
+        "blablador",
+        "helmholtz",
+        DEFAULT_IMAGES["blablador"],
+        "blablador",
+        ["bla"],
+        "/config",
+        # bla derives its user state from HOME: ~/.bla (settings.json, the
+        # API key in .apikey, sessions, skills, mcp.json) and
+        # ~/.local/share/blablador (memories). BLABLADOR_NO_KEYRING: there is
+        # no Secret Service in the container, so the key and the key sealing
+        # the sessions stay in ~/.bla on this mount. BLA_NO_UPDATE_CHECK: the
+        # image pins a release and must not ask GitHub for newer ones. Both
+        # are set in the image as well; here so an image override keeps them.
+        # No llm_env_map: BLABLADOR_ENDPOINT/BLABLADOR_MODEL exist, but VibePod
+        # has not verified routing through them. HTTP(S)_PROXY and
+        # SSL_CERT_FILE are honoured natively (ureq, rustls).
+        {"HOME": "/config", "BLABLADOR_NO_KEYRING": "1", "BLA_NO_UPDATE_CHECK": "1"},
+        ikwid_args=["--mode", "yolo"],
+        # A positional question is bla's one-shot mode. --json keeps a detached
+        # task from waiting forever: with a TTY attached, text mode would read
+        # the answer to an approval prompt from it, while JSON mode turns down
+        # whatever would ask (unless --ikwid selects yolo mode). Its events are
+        # JSON lines, the first naming the session (`bla -r <id>` resumes it).
+        # bla parses every word starting with "-" as an option, so the prompt
+        # goes after `--`.
+        headless_prefix=["--json"],
+        headless_options_before_prompt=True,
+        # Built-in Agent Client Protocol server over stdio.
+        acp_command=["bla", "acp"],
+    ),
 }
 
 _SHORTCUT_BY_AGENT = {agent: shortcut for shortcut, agent in AGENT_SHORTCUTS.items()}
