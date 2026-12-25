@@ -84,6 +84,9 @@ from vibepod.core.launch import (
     check_custom_volume_targets as _check_custom_volume_targets,
 )
 from vibepod.core.launch import (
+    check_proxy_ca_dir as _check_proxy_ca_dir,
+)
+from vibepod.core.launch import (
     check_strict_launch as _check_strict_launch,
 )
 from vibepod.core.launch import (
@@ -1246,8 +1249,10 @@ def run(
         )
 
         actual_ca_dir = proxy_ca_dir or proxy_db_path.parent / "mitmproxy"
-        _warn_if_proxy_ca_exposed(actual_ca_dir)
         try:
+            # Before the proxy can write its key into a folder agents mount.
+            _check_proxy_ca_dir(actual_ca_dir)
+            _warn_if_proxy_ca_exposed(actual_ca_dir)
             _provision_proxy(
                 manager,
                 image=proxy_image,

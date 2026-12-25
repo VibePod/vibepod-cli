@@ -3562,6 +3562,29 @@ def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(monkeypatch, tmp_pa
     assert events == ["report", f"remove {policy_id}", "release", "clear"]
 
 
+def test_run_checks_the_proxy_ca_dir_before_starting_the_proxy(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """A CA dir in the agents' certificate folder is refused before the proxy writes a key."""
+    _, _, config = _ca_proxy_setup(monkeypatch, tmp_path)
+    ca_dir = launch.public_proxy_ca_root() / "inside"
+    config["proxy"]["ca_dir"] = str(ca_dir)
+    provisioned: list[Path] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "_provision_proxy",
+        lambda manager, **kwargs: provisioned.append(kwargs["ca_dir"]),
+    )
+
+    with pytest.raises(typer.Exit) as exc_info:
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert exc_info.value.exit_code == 1
+    assert provisioned == []
+    assert not ca_dir.exists()
+
+
 def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> None:
     """A pulled newer proxy image must replace the running pre-update container."""
     events: list[str] = []

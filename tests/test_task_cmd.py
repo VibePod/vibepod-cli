@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from vibepod.cli import app
 from vibepod.commands import task as task_cmd
 from vibepod.core.agents import AGENT_SPECS
-from vibepod.core.launch import public_proxy_ca_dir
+from vibepod.core.launch import public_proxy_ca_dir, public_proxy_ca_root
 from vibepod.core.tasks import TaskStore
 
 # ---------------------------------------------------------------------------
@@ -1719,6 +1719,40 @@ def test_task_create_removes_the_policy_when_the_proxy_ca_cannot_be_published(
     assert exc_info.value.exit_code == 1
     assert stub.run_kwargs is None
     assert removed == [policy_id]
+
+
+def test_task_create_checks_the_proxy_ca_dir_before_starting_the_proxy(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    stub = _CapturingDockerManager()
+    provisioned: list[dict] = []
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    ca_dir = public_proxy_ca_root() / "inside"
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_dir": str(ca_dir),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setattr(
+        task_cmd,
+        "provision_proxy",
+        lambda manager, **kwargs: provisioned.append(kwargs),
+    )
+
+    with pytest.raises(typer.Exit) as exc_info:
+        task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert exc_info.value.exit_code == 1
+    assert provisioned == []
+    assert stub.run_kwargs is None
+    assert not ca_dir.exists()
 
 
 def test_hermes_headless_command_is_not_overridden() -> None:

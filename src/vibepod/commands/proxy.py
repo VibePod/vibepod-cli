@@ -273,6 +273,12 @@ def proxy_start() -> None:
     # falls back to the folder next to the database, not the working dir.
     db_path, ca_dir = _proxy_paths(config)
     network_name = str(config.get("network", "vibepod-network"))
+    # Before the proxy can write its key into a folder agents mount.
+    try:
+        launch.check_proxy_ca_dir(ca_dir)
+    except ValueError as exc:
+        error(escape(str(exc)))
+        raise typer.Exit(1) from exc
     # Marks a CA the proxy is about to create, so `vp run` never mistakes it
     # for one from before certificate-only mounts.
     launch.warn_if_proxy_ca_exposed(ca_dir)
