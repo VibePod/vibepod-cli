@@ -3499,7 +3499,7 @@ def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -
 
     run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
 
-    public_dir = tmp_path / "config" / "proxy" / "mitmproxy-public"
+    public_dir = launch.public_proxy_ca_dir(ca_dir)
     ca_mounts = [
         volume
         for volume in captured["run"]["extra_volumes"]

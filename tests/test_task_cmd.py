@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from vibepod.cli import app
 from vibepod.commands import task as task_cmd
 from vibepod.core.agents import AGENT_SPECS
+from vibepod.core.launch import public_proxy_ca_dir
 from vibepod.core.tasks import TaskStore
 
 # ---------------------------------------------------------------------------
@@ -1670,7 +1671,7 @@ def test_task_create_mounts_only_the_proxy_ca_certificate(
     task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
 
     assert stub.run_kwargs is not None
-    public_dir = tmp_path / "config" / "proxy" / "mitmproxy-public"
+    public_dir = public_proxy_ca_dir(ca_dir)
     ca_mounts = [
         volume
         for volume in stub.run_kwargs["extra_volumes"]

@@ -186,7 +186,7 @@ def test_rotate_ca_replaces_the_ca_and_restarts_the_proxy(monkeypatch, tmp_path:
 
     assert events.index("container.remove") < events.index("ensure_proxy")
     assert not (ca_dir / "mitmproxy-ca.pem").exists()
-    public = tmp_path / "config" / "proxy" / "mitmproxy-public" / "mitmproxy-ca-cert.pem"
+    public = launch.public_proxy_ca_dir(ca_dir) / "mitmproxy-ca-cert.pem"
     assert public.read_bytes() == NEW_CERT
 
 

@@ -496,8 +496,10 @@ The proxy is reachable inside the Docker network as `http://vibepod-proxy:8080`.
 
 The proxy keeps its CA, private key included, in `proxy.ca_dir`. Agent and task
 containers get only the certificate: before each launch VibePod copies
-`mitmproxy-ca-cert.pem` into `~/.config/vibepod/proxy/mitmproxy-public` (under
-`VP_CONFIG_DIR` when that is set) and mounts that folder read-only at
+`mitmproxy-ca-cert.pem` into a folder of its own under
+`~/.config/vibepod/proxy/mitmproxy-public` (under `VP_CONFIG_DIR` when that is
+set; one folder per CA dir, so a project with its own `proxy.ca_dir` does not
+replace the certificate other agents trust) and mounts that folder read-only at
 `/etc/vibepod-proxy-ca`. With the key an agent could forge certificates that
 every other agent container trusts. When the proxy has not written its
 certificate yet, VibePod waits up to ten seconds and then starts the container

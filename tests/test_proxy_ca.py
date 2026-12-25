@@ -37,8 +37,8 @@ def test_publish_copies_only_the_certificate(tmp_path: Path, _config_root: Path)
     public_dir, published = publish_proxy_ca(ca_dir)
 
     assert published
-    assert public_dir == _config_root.resolve() / "proxy" / "mitmproxy-public"
-    assert public_dir == public_proxy_ca_dir()
+    assert public_dir.parent == _config_root.resolve() / "proxy" / "mitmproxy-public"
+    assert public_dir == public_proxy_ca_dir(ca_dir)
     assert sorted(p.name for p in public_dir.iterdir()) == [PROXY_CA_FILENAME]
     assert (public_dir / PROXY_CA_FILENAME).read_bytes() == CERT
     if os.name == "posix":
@@ -181,3 +181,17 @@ def test_exposure_notice_repeats_when_the_marker_cannot_be_written(
 
     assert launch.take_proxy_ca_exposure_notice(ca_dir)
     assert launch.take_proxy_ca_exposure_notice(ca_dir)
+
+
+def test_each_ca_dir_publishes_to_a_folder_of_its_own(tmp_path: Path) -> None:
+    """A project with its own proxy.ca_dir must not replace another CA's certificate."""
+    ca_a = _proxy_ca_dir(tmp_path / "a")
+    other = CERT.replace(b"certificate", b"other")
+    ca_b = _proxy_ca_dir(tmp_path / "b", cert=other)
+
+    public_a, _ = publish_proxy_ca(ca_a)
+    public_b, _ = publish_proxy_ca(ca_b)
+
+    assert public_a != public_b
+    assert (public_a / PROXY_CA_FILENAME).read_bytes() == CERT
+    assert (public_b / PROXY_CA_FILENAME).read_bytes() == other

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import posixpath
@@ -813,13 +814,21 @@ _PEM_CERTIFICATE_RE = re.compile(
 )
 
 
-def public_proxy_ca_dir() -> Path:
-    """Return the folder agents mount instead of the proxy's CA dir.
+def public_proxy_ca_root() -> Path:
+    """Return the folder that holds the agents' copies of proxy CA certificates."""
+    return get_config_root() / "proxy" / "mitmproxy-public"
+
+
+def public_proxy_ca_dir(ca_dir: Path) -> Path:
+    """Return the folder agents mount instead of the proxy CA dir *ca_dir*.
 
     It lives in the config dir, which VibePod can always write, whatever
-    ``proxy.ca_dir`` points at.
+    ``proxy.ca_dir`` points at. Each CA dir has a folder of its own, so a
+    project with its own ``proxy.ca_dir`` never replaces the certificate that
+    agents of another CA mount.
     """
-    return get_config_root() / "proxy" / "mitmproxy-public"
+    digest = hashlib.sha256(os.fsencode(ca_dir.resolve())).hexdigest()[:16]
+    return public_proxy_ca_root() / digest
 
 
 def _read_certificates(source: Path) -> bytes | None:
@@ -847,7 +856,7 @@ def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool
     Return the folder and whether it now holds the current certificate; on
     False the caller warns, and an earlier copy, if any, is left in place.
     """
-    public_dir = public_proxy_ca_dir()
+    public_dir = public_proxy_ca_dir(ca_dir)
     public_dir.mkdir(parents=True, exist_ok=True)
     source = ca_dir / PROXY_CA_FILENAME
     deadline = time.monotonic() + timeout
@@ -926,7 +935,7 @@ def remove_proxy_ca(ca_dir: Path) -> list[Path]:
     removed: list[Path] = []
     for path in (
         *(ca_dir / name for name in PROXY_CA_FILES),
-        public_proxy_ca_dir() / PROXY_CA_FILENAME,
+        public_proxy_ca_dir(ca_dir) / PROXY_CA_FILENAME,
     ):
         try:
             path.unlink()
