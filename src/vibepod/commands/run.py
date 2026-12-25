@@ -1267,20 +1267,11 @@ def run(
             error(str(exc))
             raise typer.Exit(1) from exc
 
-        if proxy_ca_path:
-            ca_ready = False
-            deadline = time.time() + 10
-            while time.time() < deadline:
-                if proxy_ca_path.exists():
-                    ca_ready = True
-                    break
-                time.sleep(0.25)
-            if not ca_ready:
-                warning(f"Proxy CA not found yet at {proxy_ca_path}")
-
         _apply_proxy_env(merged_env, proxy_policy_id)
 
         if proxy_ca_dir:
+            # Waits for the proxy to write its certificate, so ca_path is not
+            # waited for as well.
             try:
                 public_ca_dir, ca_published = _publish_proxy_ca(proxy_ca_dir)
             except OSError as exc:
@@ -1294,6 +1285,16 @@ def run(
             extra_volumes.append(
                 (str(public_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
             )
+        elif proxy_ca_path:
+            ca_ready = False
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if proxy_ca_path.exists():
+                    ca_ready = True
+                    break
+                time.sleep(0.25)
+            if not ca_ready:
+                warning(f"Proxy CA not found yet at {proxy_ca_path}")
 
     info(f"Starting {selected_agent} with image {image}")
     container_user = rootless_user

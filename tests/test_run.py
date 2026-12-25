@@ -3419,52 +3419,65 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
     assert mapping["172.18.0.3"]["profile"] == "default"
 
 
-def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -> None:
-    """The agent gets a folder with the CA certificate, never the proxy's CA key."""
+class _CaProxyDockerManager:
+    """Engine that records the proxy and agent launch, for the proxy CA tests."""
+
+    def __init__(self, captured: dict[str, dict]) -> None:
+        self._captured = captured
+
+    def ensure_network(self, name: str) -> None:
+        pass
+
+    def networks_with_running_containers(self) -> list[str]:
+        return []
+
+    def pull_image(self, image: str, auto_clean: bool = False) -> None:
+        pass
+
+    def find_proxy(self) -> None:
+        return None
+
+    def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        self._captured["proxy"] = kwargs
+
+    def clean_untagged_images(self) -> int:
+        return 0
+
+    def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
+        self._captured["run"] = kwargs
+        return type(
+            "_Container",
+            (),
+            {
+                "name": "vibepod-claude-test",
+                "id": "abc123",
+                "status": "running",
+                "attrs": {"NetworkSettings": {"Networks": {}}},
+                "reload": lambda self: None,
+                "labels": {},
+                "logs": lambda self, **kw: b"",
+            },
+        )()
+
+
+_CA_CERT = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
+
+
+def _ca_proxy_setup(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    cert: bytes | None = _CA_CERT,
+) -> tuple[dict[str, dict], Path, dict]:
+    """Point `vp run` at a proxy CA dir under *tmp_path*; *cert* None leaves it unwritten."""
     captured: dict[str, dict] = {}
-
-    class _ProxyDockerManager:
-        def ensure_network(self, name: str) -> None:
-            pass
-
-        def networks_with_running_containers(self) -> list[str]:
-            return []
-
-        def pull_image(self, image: str, auto_clean: bool = False) -> None:
-            pass
-
-        def find_proxy(self) -> None:
-            return None
-
-        def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
-            captured["proxy"] = kwargs
-
-        def clean_untagged_images(self) -> int:
-            return 0
-
-        def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
-            captured["run"] = kwargs
-            return type(
-                "_Container",
-                (),
-                {
-                    "name": "vibepod-claude-test",
-                    "id": "abc123",
-                    "status": "running",
-                    "attrs": {"NetworkSettings": {"Networks": {}}},
-                    "reload": lambda self: None,
-                    "labels": {},
-                    "logs": lambda self, **kw: b"",
-                },
-            )()
-
     ca_dir = tmp_path / "proxy" / "mitmproxy"
     ca_dir.mkdir(parents=True)
-    cert = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
-    (ca_dir / "mitmproxy-ca.pem").write_bytes(
-        b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
-    )
-    (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
+    if cert is not None:
+        (ca_dir / "mitmproxy-ca.pem").write_bytes(
+            b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
+        )
+        (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
     config = _make_config()
     config["proxy"] = {
         "enabled": True,
@@ -3475,8 +3488,14 @@ def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -
         "ca_path": str(ca_dir / "mitmproxy-ca-cert.pem"),
     }
     monkeypatch.setattr(run_cmd, "get_config", lambda: config)
-    monkeypatch.setattr(run_cmd, "DockerManager", _ProxyDockerManager)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: _CaProxyDockerManager(captured))
     monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    return captured, ca_dir, config
+
+
+def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -> None:
+    """The agent gets a folder with the CA certificate, never the proxy's CA key."""
+    captured, ca_dir, _ = _ca_proxy_setup(monkeypatch, tmp_path)
 
     run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
 
@@ -3489,8 +3508,26 @@ def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -
     assert ca_mounts == [(str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro")]
     assert all(volume[0] != str(ca_dir.resolve()) for volume in captured["run"]["extra_volumes"])
     assert sorted(p.name for p in public_dir.iterdir()) == ["mitmproxy-ca-cert.pem"]
-    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == cert
+    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == _CA_CERT
     assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
+
+
+def test_run_waits_once_for_a_missing_proxy_ca(monkeypatch, tmp_path: Path) -> None:
+    """ca_path and the certificate copy name the same file; waiting for both doubles the delay."""
+    captured, _, _ = _ca_proxy_setup(monkeypatch, tmp_path, cert=None)
+    clock = [1000.0]
+
+    def _sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(run_cmd.time, "time", lambda: clock[0])
+    monkeypatch.setattr(run_cmd.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run_cmd.time, "sleep", _sleep)
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert "run" in captured
+    assert 10 <= clock[0] - 1000.0 <= 11
 
 
 def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> None:

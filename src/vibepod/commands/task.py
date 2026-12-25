@@ -853,12 +853,8 @@ def launch_task(
         proxy_cfg = config.get("proxy", {})
         proxy_enabled = bool(proxy_cfg.get("enabled", True))
         proxy_ca_dir_value = str(proxy_cfg.get("ca_dir", "")).strip()
-        proxy_ca_path_value = str(proxy_cfg.get("ca_path", "")).strip()
         proxy_ca_dir = (
             Path(proxy_ca_dir_value).expanduser().resolve() if proxy_ca_dir_value else None
-        )
-        proxy_ca_path = (
-            Path(proxy_ca_path_value).expanduser().resolve() if proxy_ca_path_value else None
         )
         proxy_db_path: Path | None = None
         proxy_policy_id: str | None = None
@@ -893,15 +889,9 @@ def launch_task(
                 error(str(exc))
                 raise typer.Exit(1) from exc
 
-            if proxy_ca_path:
-                deadline = time.time() + 10
-                while time.time() < deadline:
-                    if proxy_ca_path.exists():
-                        break
-                    time.sleep(0.25)
-
             apply_proxy_env(merged_env, proxy_policy_id)
 
+            # Waits for the proxy to write its certificate.
             try:
                 public_ca_dir, ca_published = publish_proxy_ca(actual_ca_dir)
             except OSError as exc:
