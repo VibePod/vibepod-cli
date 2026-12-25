@@ -203,7 +203,7 @@ Current defaults:
 - `hermes` -> `vibepod/hermes:latest`
 - `cline` -> `vibepod/cline:latest`
 - `junie` -> `vibepod/junie:latest`
-- `cursor` -> `vibepod/cursor:latest`
+- `cursor` (aliases: `grok`, `grok-build`) -> `vibepod/cursor:latest`
 - `warp` -> `vibepod/warp:latest`
 - `datasette` -> `vibepod/datasette:latest`
 - `proxy` -> `vibepod/proxy:latest` ([repo](https://github.com/VibePod/vibepod-proxy))

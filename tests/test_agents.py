@@ -262,6 +262,9 @@ def test_resolve_agent_name_accepts_short_and_full_forms() -> None:
     assert resolve_agent_name("qwen-cli") == "qwen"
     assert resolve_agent_name("QWEN-CLI") == "qwen"
     assert resolve_agent_name("deepseek") == "dsh"
+    assert resolve_agent_name("grok") == "cursor"
+    assert resolve_agent_name("GROK") == "cursor"
+    assert resolve_agent_name("grok-build") == "cursor"
     assert resolve_agent_name("DEEPSEEK-HARNESS") == "dsh"
     assert resolve_agent_name("unknown") is None
 
