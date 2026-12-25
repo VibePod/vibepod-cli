@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shlex
 import sys
-import time
 from collections.abc import Mapping
 from pathlib import Path, PurePath
 from typing import Annotated, Any
@@ -1150,11 +1149,7 @@ def run(
     proxy_cfg = config.get("proxy", {})
     proxy_enabled = bool(proxy_cfg.get("enabled", True))
     proxy_ca_dir_value = str(proxy_cfg.get("ca_dir", "")).strip()
-    proxy_ca_path_value = str(proxy_cfg.get("ca_path", "")).strip()
     proxy_ca_dir = Path(proxy_ca_dir_value).expanduser().resolve() if proxy_ca_dir_value else None
-    proxy_ca_path = (
-        Path(proxy_ca_path_value).expanduser().resolve() if proxy_ca_path_value else None
-    )
     proxy_db_path: Path | None = None
     proxy_policy_id: str | None = None
 
@@ -1277,37 +1272,26 @@ def run(
 
         _apply_proxy_env(merged_env, proxy_policy_id)
 
-        if proxy_ca_dir:
-            # Waits for the proxy to write its certificate, so ca_path is not
-            # waited for as well.
-            try:
-                public_ca_dir, ca_published = _publish_proxy_ca(proxy_ca_dir)
-            except (OSError, ValueError) as exc:
-                error(f"Could not copy the proxy CA certificate for the agent: {exc}")
-                # No container will reference the policy or the pane report.
-                remove_container_policy(config, proxy_policy_id)
-                if herdr_pane:
-                    _release_herdr_agent(selected_agent)
-                    _clear_herdr_metadata(selected_agent)
-                raise typer.Exit(1) from exc
-            if not ca_published:
-                warning(
-                    f"No proxy CA certificate in {proxy_ca_dir} yet; the agent will not trust "
-                    "the proxy until it is restarted.",
-                )
-            extra_volumes.append(
-                (str(public_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
+        # From the CA dir the proxy really uses, also when proxy.ca_dir is empty;
+        # this waits for the proxy to write its certificate.
+        try:
+            public_ca_dir, ca_published = _publish_proxy_ca(actual_ca_dir)
+        except (OSError, ValueError) as exc:
+            error(f"Could not copy the proxy CA certificate for the agent: {exc}")
+            # No container will reference the policy or the pane report.
+            remove_container_policy(config, proxy_policy_id)
+            if herdr_pane:
+                _release_herdr_agent(selected_agent)
+                _clear_herdr_metadata(selected_agent)
+            raise typer.Exit(1) from exc
+        if not ca_published:
+            warning(
+                f"No proxy CA certificate in {actual_ca_dir} yet; the agent will not trust "
+                "the proxy until it is restarted.",
             )
-        elif proxy_ca_path:
-            ca_ready = False
-            deadline = time.time() + 10
-            while time.time() < deadline:
-                if proxy_ca_path.exists():
-                    ca_ready = True
-                    break
-                time.sleep(0.25)
-            if not ca_ready:
-                warning(f"Proxy CA not found yet at {proxy_ca_path}")
+        extra_volumes.append(
+            (str(public_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
+        )
 
     info(f"Starting {selected_agent} with image {image}")
     container_user = rootless_user

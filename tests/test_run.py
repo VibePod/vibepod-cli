@@ -3512,22 +3512,44 @@ def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -
     assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
 
 
-def test_run_waits_once_for_a_missing_proxy_ca(monkeypatch, tmp_path: Path) -> None:
-    """ca_path and the certificate copy name the same file; waiting for both doubles the delay."""
-    captured, _, _ = _ca_proxy_setup(monkeypatch, tmp_path, cert=None)
+@pytest.mark.parametrize("ca_dir_set", [True, False])
+def test_run_waits_once_for_a_missing_proxy_ca(
+    monkeypatch,
+    tmp_path: Path,
+    ca_dir_set: bool,
+) -> None:
+    """Only the certificate copy waits, also when ca_path alone is set."""
+    captured, _, config = _ca_proxy_setup(monkeypatch, tmp_path, cert=None)
+    if not ca_dir_set:
+        config["proxy"]["ca_dir"] = ""
     clock = [1000.0]
 
     def _sleep(seconds: float) -> None:
         clock[0] += seconds
 
-    monkeypatch.setattr(run_cmd.time, "time", lambda: clock[0])
-    monkeypatch.setattr(run_cmd.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(run_cmd.time, "sleep", _sleep)
+    monkeypatch.setattr(launch.time, "time", lambda: clock[0])
+    monkeypatch.setattr(launch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(launch.time, "sleep", _sleep)
 
     run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
 
     assert "run" in captured
     assert 10 <= clock[0] - 1000.0 <= 11
+
+
+def test_run_publishes_the_proxy_ca_also_without_a_ca_dir(monkeypatch, tmp_path: Path) -> None:
+    """With proxy.ca_dir empty the proxy keeps its CA next to its database; that one is mounted."""
+    captured, ca_dir, config = _ca_proxy_setup(monkeypatch, tmp_path)
+    config["proxy"]["ca_dir"] = ""
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
+    public_dir = launch.public_proxy_ca_dir(ca_dir.resolve())
+    assert (str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro") in captured["run"][
+        "extra_volumes"
+    ]
+    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == _CA_CERT
 
 
 def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(monkeypatch, tmp_path: Path) -> None:
