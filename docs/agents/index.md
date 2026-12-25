@@ -25,6 +25,7 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
 | `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
+| `kiro` | AWS | `vp k` | `vibepod/kiro:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
 resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
@@ -320,7 +321,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`, `kiro`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -456,6 +457,7 @@ Use `--ikwid` to enable each agent's built-in auto-approval / permission-skip mo
 | `junie` | `--brave` |
 | `cursor` | `--force` |
 | `warp` | `--auto-approve` |
+| `kiro` | `--trust-all-tools` |
 
 Example:
 
@@ -584,6 +586,7 @@ Task mode applies a finite timeout by default: **2 hours**. Override it per task
 | `cline` | `cline --act "<prompt>"` |
 | `junie` | `junie --task "<prompt>"` |
 | `cursor` | `cursor-agent --trust -p "<prompt>"` |
+| `kiro` | `kiro-cli chat --no-interactive -- "<prompt>"` |
 
 Other agents error with a clear message; support can be added by setting `headless_prefix` (or `headless_command` for agents whose one-shot invocation differs from their interactive command) on their `AgentSpec`.
 
@@ -673,7 +676,7 @@ claude --resume 39bf1a93-ea1f-4b0a-a894-0a662e5a1d4e
 ```
 
 When VibePod recognizes such a hint in the session output (supported for
-Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, and Warp), it
+Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, Warp, and Kiro), it
 prints the equivalent VibePod command after the agent exits:
 
 ```text
@@ -1634,6 +1637,116 @@ automatically.
 VibePod sets `WARP_TUI_DISABLE_AUTOUPDATE=1`. The background self-update would
 otherwise stage each new ~250 MB build into the config mount while the image
 keeps running its own pinned copy.
+
+### Kiro CLI (AWS)
+
+```bash
+vp run kiro   # or: vp k
+```
+
+The default image is `vibepod/kiro:latest`, built from
+[`docker/kiro`](https://github.com/VibePod/vibepod-agents/tree/main/docker/kiro)
+in vibepod-agents. To try a local build of that image, tag it `:local`, which
+VibePod does not pull automatically:
+
+```bash
+docker build -t vibepod/kiro:local docker/kiro
+VP_IMAGE_KIRO=vibepod/kiro:local vp run kiro
+```
+
+Kiro CLI (`kiro-cli`) is the terminal agent of AWS's Kiro; the Kiro IDE is not
+part of this integration. The CLI is closed source and ships as a single binary
+from `prod.download.cli.kiro.dev` that embeds its agent engine with its own
+Node.js and Bun runtimes. The image pins one release, checks the download
+against the SHA256 published beside it, unpacks the engine runtime at build
+time, and tracks new releases from Kiro's release manifest. Models are served
+through your Kiro account (`/model`, or `-- --model <id>`), so VibePod's global
+`llm` settings and `--provider` do not apply to it.
+
+`vp run kiro` starts `kiro-cli chat`, and arguments after `--` are passed to
+it. State is persisted under `~/.config/vibepod/agents/kiro/`, mounted at
+`/config` inside the container (`HOME=/config`):
+
+| Path in container | Contents |
+|---|---|
+| `/config/.kiro/settings/` | CLI settings (`cli.json`), MCP servers (`mcp.json`), permissions |
+| `/config/.kiro/agents/`, `/config/.kiro/steering/`, `/config/.kiro/skills/` | Custom agents, steering files and personal skills |
+| `/config/.kiro/sessions/` | Chat sessions |
+| `/config/.kiro/secrets.json` | MCP server sign-ins |
+| `/config/.local/share/kiro-cli/data.sqlite3` | The login, CLI state and V2 chat history |
+
+**Authentication.** Start the agent. When no login is stored, Kiro asks
+**You are not logged in. Login now?** and offers Builder ID, IAM Identity
+Center, Google, GitHub and your organization's identity provider. Inside the
+container there is no display, so Kiro uses its device flow: it prints a URL
+and a one-time code, and opening the URL in the host browser is enough (no
+callback port is involved). The login is remembered across runs:
+
+```bash
+vp run kiro
+```
+
+Pro, Pro+, Pro Max and Power subscribers can use an API key from
+[app.kiro.dev](https://app.kiro.dev) instead. Kiro documents it for
+non-interactive runs, so it suits task mode:
+
+```yaml
+agents:
+  kiro:
+    env:
+      KIRO_API_KEY: ksk_...
+```
+
+Or per task: `vp task create -e KIRO_API_KEY=ksk_... kiro "<prompt>"`. A
+stored login takes precedence over the key.
+
+**Proxy and TLS.** Kiro documents `HTTP_PROXY`/`HTTPS_PROXY` support for all
+CLI traffic. When the proxy is enabled, VibePod supplies them and points
+`SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` at the mounted mitmproxy CA, and the
+image also appends that CA to the system bundle. Kiro documents no CA setting
+for the CLI, so whether every connection accepts the proxy CA still needs
+verification against the published image. Besides the Kiro service
+(`runtime.<region>.kiro.dev`, `q.<region>.amazonaws.com`), the CLI sends
+telemetry to `telemetry.<region>.kiro.dev`; both show up in the proxy log.
+
+**Non-interactive mode.** Task mode runs
+`kiro-cli chat --no-interactive -- "<prompt>"`, with arguments after `--` placed
+before the prompt, so a prompt starting with `-` stays a prompt. Without
+`--ikwid`, tools that need approval are denied. A headless run uses Kiro's V2
+harness unless `--trust-all-tools` (added by `--ikwid`) or a saved
+`chat.agentEngine` setting selects V3; pass `-- --v3` to choose V3 explicitly:
+
+```bash
+vp task create kiro "Summarize the README"
+vp task create kiro "Summarize the README" -- --v3
+```
+
+**IKWID mode.** `--ikwid` adds `--trust-all-tools`, which lets the agent use
+every tool without asking. Interactive sessions still show Kiro's own
+confirmation before trusting all tools unless `chat.disableTrustAllConfirmation`
+is set:
+
+```bash
+vp run kiro --ikwid
+vp task create kiro "fix the failing test" --ikwid
+```
+
+**Resume.** When a session ends, Kiro prints `kiro-cli --resume-id <id>` and
+VibePod prints the matching `vp run kiro -- --resume-id <id>`.
+
+**Editor integration.** `kiro-cli acp` is a built-in ACP server, so
+`vp run kiro --acp` works in any ACP editor — see the [ACP docs](../acp.md).
+Log in with `vp run kiro` first; the server reuses that login.
+
+**Skills.** Kiro CLI 3.7.1 and later scans `~/.agents/skills/` (as well as
+`~/.kiro/skills/`), so skills installed via `vp skills` are mounted at
+`/config/.agents/skills/<id>` and picked up automatically.
+
+VibePod sets `KIRO_NO_AUTO_UPDATE=1` so the background self-update never
+replaces the image's pinned release. The image also sets
+`KIRO_SKIP_BINARY_PINNING=1`, which stops every session from copying the
+~250 MB binary into the config mount, and `KIRO_RUNTIME_DIR` to the engine
+runtime unpacked at build time.
 
 ## Hermes Agent (`hermes`) — developer preview
 
