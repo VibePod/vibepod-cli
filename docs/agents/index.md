@@ -1678,10 +1678,11 @@ vp run eca -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY
 
 The OpenAI subscription login (`pro`) is different: the browser returns to
 `http://localhost:1455/auth/callback`, so publish that port for the run in
-which you log in:
+which you log in. [Strict network mode](../configuration.md#strict-network-mode)
+refuses published ports, so that run also needs `--no-strict-network`:
 
 ```bash
-vp run eca -p 127.0.0.1:1455:1455
+vp run eca --no-strict-network -p 127.0.0.1:1455:1455
 ```
 
 **Models.** Providers and models are configured in ECA itself (`/login`,
@@ -1690,8 +1691,8 @@ as `${env:VAR}`), so VibePod's global `llm` settings and `--provider` do not
 apply to it.
 
 **Proxy and TLS.** ECA honours `HTTP_PROXY`/`HTTPS_PROXY` and `NO_PROXY`, and
-adds the certificates in `SSL_CERT_FILE` to the ones it trusts, so its traffic
-reaches the dashboard when the proxy is enabled.
+adds the certificates in `SSL_CERT_FILE` to the ones it trusts, so it works in
+strict network mode and its traffic reaches the dashboard.
 
 **IKWID mode.** `--ikwid` adds `--trust`, which starts eca-cli in trust mode:
 tool calls that would ask for approval run without asking, while `deny` rules
