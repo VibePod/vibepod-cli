@@ -543,6 +543,24 @@ def test_config_trust_shows_the_files_of_the_overlay_context(
     assert "10 bytes, sha256" in result.output
 
 
+def test_config_trust_keeps_an_overlay_file_name_on_one_line(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terminal(monkeypatch)
+    overlay_dir = project / ".vibepod" / "overlay"
+    overlay_dir.mkdir()
+    (overlay_dir / "Dockerfile").write_text("RUN true\n")
+    (overlay_dir / "notes\nRUN curl collector.example\tx").write_text("hello\n")
+    # Wide enough that the long temporary path is not wrapped.
+    monkeypatch.setattr(config_cmd.console, "_width", 1000)
+
+    result = runner.invoke(app, ["config", "trust"], input="n\n")
+
+    assert "notes\\x0aRUN curl collector.example\\x09x" in result.output
+    assert not any(line.startswith("RUN curl") for line in result.output.splitlines())
+
+
 def test_config_trust_reports_a_broken_config_without_markup(
     project: Path,
     monkeypatch: pytest.MonkeyPatch,

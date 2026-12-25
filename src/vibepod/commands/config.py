@@ -239,7 +239,9 @@ def _shown(text: str) -> str:
 
 
 def _show_title(title: str) -> None:
-    console.print(f"[bold]{escape(visible(title))}[/bold]")
+    # A title names a project file, which must stay on one line: a newline in
+    # a file name would otherwise start a line the preview did not write.
+    console.print(f"[bold]{_shown(title)}[/bold]")
 
 
 def _show_text(text: str) -> None:
