@@ -38,6 +38,8 @@ def _default_config() -> dict[str, Any]:
         "log_level": "info",
         "no_color": False,
         "selinux_relabel": False,
+        # Mount git's configuration and hooks read-only (global config only).
+        "protect_git": True,
         "agents": {
             "claude": {
                 "enabled": True,

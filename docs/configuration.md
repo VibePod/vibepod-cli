@@ -51,6 +51,10 @@ no_color: false
 # SELinux in the quickstart before enabling it.
 selinux_relabel: false
 
+# Mount .git/config, .git/hooks and .git/info read-only in the workspace
+# (default: true, global config only). See Git metadata below.
+protect_git: true
+
 agents:
   claude:
     enabled: true
@@ -465,6 +469,36 @@ To make the workspace itself available at its host path as well as at `/workspac
     A committed `.vibepod/config.yaml` can request mounts of sensitive host paths
     such as `~/.ssh`. Review its `volumes` settings before running an agent in
     a project you did not write, including settings inherited from global config.
+
+## Git metadata
+
+Your workspace is your own working copy, and git on your machine runs programs
+that the repository names: hooks, `core.fsmonitor`, `core.pager`, filters. If
+an agent could write `.git/config`, a shell prompt or editor that calls
+`git status` would run its command on the host.
+
+`vp run` and `vp task` therefore mount `.git/config`, `.git/hooks` and
+`.git/info` read-only, for submodules and linked worktrees too, and make sure
+the agent cannot swap the `.git` directory for its own. Commits, branches,
+stashes, fetches and `git worktree add` work as usual. What changes for the
+agent:
+
+- `git config`, `git remote add`, `git branch -m` and `git sparse-checkout`
+  fail with "could not write config file". For a commit identity the agent can
+  use `git config --global`, which stays in its container.
+- `git push -u` and `git checkout -b x origin/x` do their work but do not record
+  the upstream branch.
+- Tools that install git hooks (husky, pre-commit) fail in the container; run
+  them on the host.
+
+For a session that needs any of this, launch with `VP_PROTECT_GIT=false`, or set
+`protect_git: false` in the global config. In `.vibepod/config.yaml` the setting
+is ignored, since agents can write that file.
+
+This covers the repository's own git metadata. Agents can still write other
+files that host tools run, such as `package.json` scripts, `.vscode/tasks.json`
+or a hooks directory inside the working tree that `core.hooksPath` points to.
+Look at those before you use them.
 
 ## Session and task records
 

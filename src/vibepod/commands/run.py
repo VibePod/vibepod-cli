@@ -31,6 +31,7 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
+from vibepod.core.git_guard import git_guard_mounts, restore_git_redirects
 from vibepod.core.herdr import (
     PANE_LABEL as _HERDR_PANE_LABEL,
 )
@@ -1180,6 +1181,11 @@ def run(
         (str(workspace_path), target, bind_mode(workspace_path))
         for target in system_workspace_mounts
     )
+    try:
+        extra_volumes.extend(git_guard_mounts(workspace_path, workspace_targets))
+    except (OSError, ValueError) as exc:
+        error(f"Could not protect the workspace's git metadata: {exc}")
+        raise typer.Exit(1) from exc
 
     herdr_volumes, herdr_env = _apply_herdr_if_enabled(
         selected_agent,
@@ -1478,6 +1484,7 @@ def run(
         raise
     finally:
         logger.close_session(exit_reason)
+        restore_git_redirects(workspace_path)
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)

@@ -32,6 +32,7 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.config import get_config, get_config_root
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
+from vibepod.core.git_guard import git_guard_mounts
 from vibepod.core.herdr import (
     PANE_LABEL,
     apply_herdr_if_enabled,
@@ -821,6 +822,17 @@ def launch_task(
     )
     extra_volumes.extend(herdr_volumes)
     extra_volumes.extend(extra_mounts or [])
+    try:
+        extra_volumes.extend(
+            git_guard_mounts(
+                workspace_path,
+                ["/workspace"],
+                existing=[target for _, target, _ in extra_mounts or []],
+            ),
+        )
+    except (OSError, ValueError) as exc:
+        error(f"Could not protect the workspace's git metadata: {exc}")
+        raise typer.Exit(1) from exc
     # Checked before the proxy is provisioned so a bad target leaves nothing
     # to roll back; the proxy CA target is reserved up front for the same reason.
     check_custom_volume_targets(
