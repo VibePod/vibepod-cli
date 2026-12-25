@@ -23,12 +23,13 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `hermes` | Nous Research | `vp h` | `vibepod/hermes:latest` |
 | `cline` | Cline | `vp cl` | `vibepod/cline:latest` |
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
-| `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
+| `cursor` (aliases: `grok`, `grok-build`) | Anysphere (now Grok Build) | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
-resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
-resolve to `vp run dsh`.
+resolves to `vp run qwen`, `vp run deepseek` / `vp run deepseek-harness`
+resolve to `vp run dsh`, and `vp run grok` / `vp run grok-build` resolve to
+`vp run cursor`.
 
 ## DeepSeek Harness (`dsh`) — Web UI agent
 
@@ -320,7 +321,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), `deepseek` / `deepseek-harness` (→ `dsh`), and `grok` / `grok-build` (→ `cursor`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -1477,7 +1478,16 @@ does not update itself at runtime.
 
 ```bash
 vp run cursor   # or: vp cu
+vp run grok     # alias of cursor (also: grok-build)
 ```
+
+Cursor was renamed Grok Build on 30 November 2026, and upstream now ships the
+terminal agent as `grok`. VibePod keeps `cursor` as the canonical agent ID:
+the image (`vibepod/cursor:latest`), the `agents.cursor` configuration key, the
+`agents/cursor` storage directory and `VP_IMAGE_CURSOR` are unchanged. `grok`
+and `grok-build` are accepted wherever an agent name is resolved on the command
+line; use `agents.cursor` in configuration files. The image still runs
+`cursor-agent`, which upstream says keeps working.
 
 ![Cursor CLI started by `vp run cursor`, waiting for the first login](../assets/cursor.png)
 

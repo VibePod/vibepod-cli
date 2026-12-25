@@ -32,7 +32,7 @@ VibePod (`vp`) lets you run any supported AI coding agent in an isolated Docker 
 | `hermes`   | Nous Research  | `vp h`   |
 | `cline`    | Cline          | `vp cl`  |
 | `junie`    | JetBrains      | `vp ju`  |
-| `cursor`   | Anysphere      | `vp cu`  |
+| `cursor` (aliases: `grok`, `grok-build`) | Anysphere (now Grok Build) | `vp cu`  |
 | `warp`     | Warp           | `vp w`   |
 
 ## Next Steps

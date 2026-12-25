@@ -76,6 +76,11 @@ AGENT_ALIASES: dict[str, str] = {
     "qwen-cli": "qwen",
     "deepseek": "dsh",
     "deepseek-harness": "dsh",
+    # Cursor was renamed Grok Build on 2026-11-30 and its CLI now ships as
+    # `grok`. The image, config directory and canonical id stay `cursor`;
+    # the new names are accepted so `vp run grok` finds the agent.
+    "grok": "cursor",
+    "grok-build": "cursor",
 }
 
 
