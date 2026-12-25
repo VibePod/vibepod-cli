@@ -591,8 +591,8 @@ RUN echo "7b49131274c2ae625f537c4ced312bef7a707b31d3bff491a71dcab7267698b6  /tmp
 - **`/opt/ecc`, not `/claude`** — the config dir is a host mount at runtime,
   so a plugin copied there at build time would be shadowed.
 - **Pinned and verified** — as for RTK, the hash is written into the fragment.
-  GitHub generates source archives on request, so a checksum mismatch after a
-  GitHub-side change means recomputing the hash, not necessarily tampering.
+  GitHub builds source archives on request; if the hash stops matching, check
+  that the tag still points at the commit you reviewed before you update it.
 - **`chmod -R a+rX`** — the overlay builds as root, the agent runs as your
   user.
 - **Per-agent fragment** — the plugin is about 70 MB and only Claude loads
@@ -626,10 +626,9 @@ does not exist. Prefer `--plugin-dir`, or a dedicated
 
 - **Hooks** — the plugin's hooks run on tool calls in every session that
   loads it. `ECC_HOOK_PROFILE` (`minimal`, `standard`, `strict`) and
-  `ECC_DISABLED_HOOKS` tune them; `/plugin configure ecc@ecc` has a
-  `hooks_enabled` switch that keeps the skills and commands without the
-  hooks. Set the variables with an `ENV` line in the fragment or under
-  `agents.claude.env`.
+  `ECC_DISABLED_HOOKS` tune them, and the plugin's `hooks_enabled` option
+  keeps the skills and commands without the hooks. Set the variables with an
+  `ENV` line in the fragment or under `agents.claude.env`.
 - **Rules** — Claude Code plugins cannot ship rules. Copy the packs you want
   into the project and commit them:
 
