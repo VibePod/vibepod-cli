@@ -894,7 +894,7 @@ def launch_task(
             # Waits for the proxy to write its certificate.
             try:
                 public_ca_dir, ca_published = publish_proxy_ca(actual_ca_dir)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 error(f"Could not copy the proxy CA certificate for the task: {exc}")
                 # No container will reference the policy.
                 remove_container_policy(config, proxy_policy_id)

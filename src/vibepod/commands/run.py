@@ -1277,7 +1277,7 @@ def run(
             # waited for as well.
             try:
                 public_ca_dir, ca_published = _publish_proxy_ca(proxy_ca_dir)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 error(f"Could not copy the proxy CA certificate for the agent: {exc}")
                 # No container will reference the policy or the pane report.
                 remove_container_policy(config, proxy_policy_id)

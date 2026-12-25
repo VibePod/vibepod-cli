@@ -356,6 +356,11 @@ def proxy_rotate_ca(
     """
     _, ca_dir = _proxy_paths(get_config())
     try:
+        launch.check_proxy_ca_dir(ca_dir)
+    except ValueError as exc:
+        error(escape(str(exc)))
+        raise typer.Exit(1) from exc
+    try:
         manager = DockerManager()
     except DockerClientError as exc:
         error(str(exc))

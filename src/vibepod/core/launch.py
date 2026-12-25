@@ -842,6 +842,22 @@ def _read_certificates(source: Path) -> bytes | None:
     return b"\n".join(certificates) + b"\n"
 
 
+def check_proxy_ca_dir(ca_dir: Path) -> None:
+    """Raise ``ValueError`` if *ca_dir* lies in the folder of agent-mounted copies.
+
+    Agents mount folders below :func:`public_proxy_ca_root`; a CA dir there
+    could put the CA private key in a folder an agent mounts.
+    """
+    root = public_proxy_ca_root().resolve()
+    resolved = ca_dir.resolve()
+    if resolved.is_relative_to(root):
+        raise ValueError(
+            f"proxy.ca_dir {resolved} is inside {root}, where VibePod keeps the certificate "
+            "copies that agents mount; agents could read the CA private key there. Point "
+            "proxy.ca_dir at another folder.",
+        )
+
+
 def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool]:
     """Copy the proxy CA certificate into a folder of its own.
 
@@ -855,7 +871,9 @@ def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool
 
     Return the folder and whether it now holds the current certificate; on
     False the caller warns, and an earlier copy, if any, is left in place.
+    Raise ``ValueError`` for a *ca_dir* that :func:`check_proxy_ca_dir` refuses.
     """
+    check_proxy_ca_dir(ca_dir)
     public_dir = public_proxy_ca_dir(ca_dir)
     public_dir.mkdir(parents=True, exist_ok=True)
     source = ca_dir / PROXY_CA_FILENAME

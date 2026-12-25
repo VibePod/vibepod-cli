@@ -236,6 +236,22 @@ def test_rotate_ca_checks_again_after_the_prompt(monkeypatch, tmp_path: Path, ca
     assert (ca_dir / "mitmproxy-ca.pem").exists()
 
 
+def test_rotate_ca_refuses_a_ca_dir_inside_the_public_folder(monkeypatch, tmp_path: Path) -> None:
+    events: list[str] = []
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    ca_dir = launch.public_proxy_ca_root()
+    ca_dir.mkdir(parents=True)
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(b"key" + OLD_CERT)
+    _patch_common(monkeypatch, events, {"proxy": {"ca_dir": str(ca_dir)}})
+
+    with pytest.raises(typer.Exit) as exc_info:
+        proxy_cmd.proxy_rotate_ca(yes=True)
+
+    assert exc_info.value.exit_code == 1
+    assert "container.remove" not in events
+    assert (ca_dir / "mitmproxy-ca.pem").exists()
+
+
 def test_rotate_ca_asks_first(monkeypatch, tmp_path: Path) -> None:
     events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=[])
     monkeypatch.setattr(proxy_cmd.typer, "confirm", _decline)

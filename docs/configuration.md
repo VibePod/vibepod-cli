@@ -501,7 +501,8 @@ containers get only the certificate: before each launch VibePod copies
 set; one folder per CA dir, so a project with its own `proxy.ca_dir` does not
 replace the certificate other agents trust) and mounts that folder read-only at
 `/etc/vibepod-proxy-ca`. With the key an agent could forge certificates that
-every other agent container trusts. When the proxy has not written its
+every other agent container trusts, so a `proxy.ca_dir` inside
+`mitmproxy-public` is refused. When the proxy has not written its
 certificate yet, VibePod waits up to ten seconds and then starts the container
 with a warning; it will not trust the proxy until it is started again.
 

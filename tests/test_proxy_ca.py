@@ -195,3 +195,20 @@ def test_each_ca_dir_publishes_to_a_folder_of_its_own(tmp_path: Path) -> None:
     assert public_a != public_b
     assert (public_a / PROXY_CA_FILENAME).read_bytes() == CERT
     assert (public_b / PROXY_CA_FILENAME).read_bytes() == other
+
+
+@pytest.mark.parametrize("below", ["", "custom", "0123456789abcdef/nested"])
+def test_publish_refuses_a_ca_dir_inside_the_public_folder(
+    _config_root: Path,
+    below: str,
+) -> None:
+    """Agents mount folders there, so a CA dir there could hand them the key."""
+    ca_dir = launch.public_proxy_ca_root() / below
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(KEY + CERT)
+    (ca_dir / PROXY_CA_FILENAME).write_bytes(CERT)
+
+    with pytest.raises(ValueError, match="inside"):
+        publish_proxy_ca(ca_dir)
+
+    assert not public_proxy_ca_dir(ca_dir).exists()
