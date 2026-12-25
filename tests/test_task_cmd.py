@@ -134,6 +134,7 @@ def test_headless_prefix_set_for_supported_agents() -> None:
     assert AGENT_SPECS["cline"].headless_prefix == ["--act"]
     assert AGENT_SPECS["junie"].headless_prefix == ["--task"]
     assert AGENT_SPECS["cursor"].headless_prefix == ["--trust", "-p"]
+    assert AGENT_SPECS["kiro"].headless_prefix == ["--no-interactive"]
 
 
 def test_headless_prefix_none_for_unsupported_agents() -> None:
@@ -607,6 +608,43 @@ def test_task_create_cursor_trusts_workspace_and_keeps_prompt_intact(
     ]
     assert stub.run_kwargs["env"]["HOME"] == "/config"
     assert stub.run_kwargs["env"]["NODE_USE_ENV_PROXY"] == "1"
+
+
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_task_create_kiro_runs_chat_non_interactively_with_prompt_after_options(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    ikwid,
+) -> None:
+    """The prompt follows `--`, so a prompt starting with "-" stays the prompt.
+
+    Only --ikwid adds --trust-all-tools; without it Kiro denies tools that need
+    approval.
+    """
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(
+        agent="kiro",
+        prompt="- fix the tests",
+        workspace=tmp_path,
+        ikwid=ikwid,
+        passthrough_args=["--v3"],
+    )
+
+    assert stub.run_kwargs["command"] == [
+        "kiro-cli",
+        "chat",
+        *(["--trust-all-tools"] if ikwid else []),
+        "--no-interactive",
+        "--v3",
+        "--",
+        "- fix the tests",
+    ]
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    assert stub.run_kwargs["env"]["KIRO_NO_AUTO_UPDATE"] == "1"
 
 
 def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(

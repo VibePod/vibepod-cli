@@ -66,6 +66,16 @@ The CLI is interactive only (no one-shot mode, no ACP), so the spec has neither
 `headless_prefix` nor `acp_command`. `vp import warp` must never list
 `~/.local/share/keyrings`: on the host that is the user's whole login keyring.
 
+Kiro's image contract is `HOME=/config`, with state in `~/.kiro` and the login
+in `~/.local/share/kiro-cli/data.sqlite3`. The binary and the engine runtime
+unpacked at build time (`KIRO_RUNTIME_DIR`) live under `/usr/local`, already
+reserved for ACP binds. The spec launches `kiro-cli chat`, so every flag VibePod
+adds is a `chat` option: `--ikwid` adds `--trust-all-tools`, tasks run
+`--no-interactive` with the prompt after `--`, and ACP uses `kiro-cli acp`.
+`vp import kiro` takes only `data.sqlite3` from the data directory, which also
+holds unpacked runtimes and binary copies, and skips the Kiro IDE's
+`~/.kiro/extensions`.
+
 ## Interactive attach
 
 Windows attach is a separate code path that Linux CI only reaches through

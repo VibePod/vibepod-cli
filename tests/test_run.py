@@ -108,6 +108,7 @@ def test_agent_extra_volumes_for_other_agents(tmp_path: Path) -> None:
         "junie",
         "cursor",
         "warp",
+        "kiro",
     ):
         assert run_cmd._agent_extra_volumes(agent, config_dir) == []
 
@@ -943,6 +944,51 @@ def test_warp_acp_is_rejected(monkeypatch, _tmp_config_root) -> None:
 
     assert result.exit_code != 0
     assert stub.run_kwargs is None
+
+
+@pytest.mark.parametrize("invocation", [["run", "kiro"], ["k"]])
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_kiro_launch_preserves_state_and_forwards_arguments(
+    monkeypatch,
+    _tmp_config_root,
+    invocation,
+    ikwid,
+) -> None:
+    """Both entry points launch Kiro's chat with persisted HOME and intact arguments."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("kiro", None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            *invocation,
+            "-w",
+            str(workspace),
+            "--detach",
+            *(["--ikwid"] if ikwid else []),
+            "--",
+            "--resume-id",
+            "session-123",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert stub.run_kwargs is not None
+    assert stub.run_kwargs["command"] == [
+        "kiro-cli",
+        "chat",
+        *(["--trust-all-tools"] if ikwid else []),
+        "--resume-id",
+        "session-123",
+    ]
+    assert stub.run_kwargs["config_mount_path"] == "/config"
+    assert Path(stub.run_kwargs["config_dir"]) == _tmp_config_root / "config" / "agents" / "kiro"
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    # The image's pinned release must not be replaced by a background update.
+    assert stub.run_kwargs["env"]["KIRO_NO_AUTO_UPDATE"] == "1"
 
 
 def test_run_codex_oauth_ports_merge_with_configured_ports(monkeypatch, _tmp_config_root) -> None:
@@ -3675,6 +3721,7 @@ def test_acp_hermes_maps_host_user_onto_runtime_user_on_rootless_podman(
         ("hermes", ["hermes-acp"]),
         ("cline", ["cline", "--acp"]),
         ("cursor", ["cursor-agent", "acp"]),
+        ("kiro", ["kiro-cli", "acp"]),
     ],
 )
 def test_acp_uses_acp_command_and_stdio_container(monkeypatch, _acp_env, agent, command) -> None:
@@ -4230,6 +4277,13 @@ def test_warp_skill_paths_use_shared_agents_dir() -> None:
     from vibepod.commands.run import _agent_skill_paths
 
     assert _agent_skill_paths("warp") == ["/config/.agents/skills"]
+
+
+def test_kiro_skill_paths_use_shared_agents_dir() -> None:
+    """Kiro reads ~/.agents/skills (3.7.1+), and the image sets HOME to /config."""
+    from vibepod.commands.run import _agent_skill_paths
+
+    assert _agent_skill_paths("kiro") == ["/config/.agents/skills"]
 
 
 def test_hermes_skill_paths_use_shared_agents_dir() -> None:
