@@ -322,6 +322,20 @@ def test_close_drains_lines_written_after_the_last_tick(tmp_path: Path) -> None:
     assert not relay_obj.host_dir.exists()
 
 
+def test_close_drains_a_relay_that_never_started(tmp_path: Path) -> None:
+    """A container that exits before the relay starts still had its reports forwarded."""
+    recorder = _Recorder()
+    relay_obj = HerdrEventRelay(PANE, recorder, agent="claude", root=tmp_path / "relay")
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) + _line(_event("idle")))
+
+    relay_obj.close()
+    relay_obj.close()  # the atexit close drains nothing twice
+
+    assert recorder.states == ["working", "idle"]
+    assert not relay_obj.host_dir.exists()
+
+
 def test_poll_counts_events_herdr_rejects(tmp_path: Path) -> None:
     relay_obj = HerdrEventRelay(PANE, lambda event: False, agent="claude", root=tmp_path / "r")
     relay_obj.prepare()

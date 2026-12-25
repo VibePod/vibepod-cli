@@ -179,9 +179,9 @@ class HerdrEventRelay:
     """Tail a run's events file and forward valid lines to the herdr socket.
 
     Lifecycle: ``prepare()`` creates the per-run dir right before the container
-    is created, ``start()`` begins tailing once it runs, and ``close()`` drains
-    the remaining lines, stops the thread and removes the dir. ``close()`` is
-    idempotent and safe at any stage.
+    is created, ``start()`` begins tailing once it runs, and ``close()`` stops
+    the thread, drains the remaining lines (also when the relay never started)
+    and removes the dir. ``close()`` is idempotent and safe at any stage.
     """
 
     def __init__(
@@ -208,6 +208,7 @@ class HerdrEventRelay:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._deadline: float | None = None
+        self._drained = False
         self.forwarded = 0
         self.dropped = 0
         self.rejected = 0
@@ -248,8 +249,11 @@ class HerdrEventRelay:
         if self._thread is not None:
             self._thread.join(timeout=CLOSE_TIMEOUT)
             self._thread = None
-            # lines written after the last tick still belong to this run; each poll is
-            # bounded, so keep going until one reads nothing new
+        if not self._drained:
+            # lines written after the last tick, or before the relay ever started
+            # (the container exited at once), still belong to this run; each poll
+            # is bounded, so keep going until one reads nothing new
+            self._drained = True
             for _ in range(MAX_DRAIN_POLLS):
                 before = self._offset
                 self._safe_poll()
