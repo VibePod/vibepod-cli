@@ -73,7 +73,7 @@ needs `--with-credentials` as well.
 | `junie`    | `~/.junie` (or `$JUNIE_HOME`)                          |
 | `cursor`   | `~/.cursor`, `~/.config/cursor`                        |
 | `warp`     | `~/.config/warp-terminal/cli`, `~/.warp/custom_model_routers` |
-| `eca`      | `~/.config/eca`, `~/.cache/eca/db.transit.json`        |
+| `eca`      | `~/.config/eca`, `~/.cache/eca/db.transit.json` (or under `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME`) |
 
 Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor and Warp also read skills from the
 shared `~/.agents/skills` directory, so their import copies it too (category
@@ -97,7 +97,10 @@ Warp terminal app, so `vp import warp` copies only the Agent CLI's `cli`
 subdirectory and the custom model routers. On macOS the Agent CLI keeps its
 settings in `~/.warp_cli` instead, which is not imported. From `~/.cache/eca`,
 `vp import eca` takes only the logins file: the chat history there is keyed by
-each workspace's host path, which never matches `/workspace` in the pod.
+each workspace's host path, which never matches `/workspace` in the pod. ECA
+honours an absolute `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`, and so does
+`vp import eca` (unless `--home` is given): it then reads
+`$XDG_CONFIG_HOME/eca` and `$XDG_CACHE_HOME/eca/db.transit.json`.
 
 ## Profiles
 

@@ -859,6 +859,67 @@ def test_eca_logins_alone_count_as_an_installation(tmp_path: Path) -> None:
     assert scan_host(home) == {"eca": [home / ".cache" / "eca" / "db.transit.json"]}
 
 
+def test_eca_import_follows_the_host_xdg_base_directories(tmp_path: Path) -> None:
+    """ECA reads $XDG_CONFIG_HOME/eca and keeps its logins in $XDG_CACHE_HOME/eca."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    config_home, cache_home = tmp_path / "xdg-config", tmp_path / "xdg-cache"
+    _write(config_home / "eca" / "AGENTS.md", "# Global rules\n")
+    _write(cache_home / "eca" / "db.transit.json", "[]")
+    home.mkdir()
+    environ = {"XDG_CONFIG_HOME": str(config_home), "XDG_CACHE_HOME": str(cache_home)}
+
+    overrides = env_root_overrides("eca", environ)
+    plan = plan_import("eca", home, dest, ALL_CATEGORIES, root_overrides=overrides)
+
+    assert overrides == {
+        ".config/eca": (config_home / "eca").resolve(),
+        ".cache/eca/db.transit.json": (cache_home / "eca" / "db.transit.json").resolve(),
+    }
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("credentials", ".cache/eca/db.transit.json"),
+        ("memory", ".config/eca/AGENTS.md"),
+    ]
+    assert scan_host(home) == {}
+    assert sorted(scan_host(home, environ)["eca"]) == sorted(overrides.values())
+    # The XDG spec has a relative base ignored.
+    assert env_root_overrides("eca", {"XDG_CONFIG_HOME": "cfg", "XDG_CACHE_HOME": "c"}) == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+@pytest.mark.parametrize("from_env", [False, True])
+def test_a_symlinked_eca_logins_file_is_not_followed(tmp_path: Path, from_env: bool) -> None:
+    """The logins file is a root of its own, but still only a file: its link is not followed."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    cache_home = tmp_path / "xdg-cache" if from_env else home / ".cache"
+    _write(tmp_path / "outside" / "logins.json", "[]")
+    (cache_home / "eca").mkdir(parents=True)
+    link = cache_home / "eca" / "db.transit.json"
+    link.symlink_to(tmp_path / "outside" / "logins.json")
+    environ = {"XDG_CACHE_HOME": str(cache_home)} if from_env else {}
+
+    overrides = env_root_overrides("eca", environ)
+    plan = plan_import("eca", home, dest, ALL_CATEGORIES, root_overrides=overrides)
+
+    assert plan.files == []
+    assert [(s.source.name, s.reason) for s in plan.skipped] == [
+        ("db.transit.json", "symlink, not followed"),
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_a_symlinked_eca_cache_directory_is_followed(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(tmp_path / "dotfiles" / "eca-cache" / "db.transit.json", "[]")
+    (home / ".cache").mkdir(parents=True)
+    (home / ".cache" / "eca").symlink_to(tmp_path / "dotfiles" / "eca-cache")
+
+    plan = plan_import("eca", home, dest, ALL_CATEGORIES)
+
+    assert [f.source for f in plan.files] == [
+        (tmp_path / "dotfiles" / "eca-cache" / "db.transit.json").resolve(),
+    ]
+
+
 def test_cursor_ide_extensions_are_not_reported(tmp_path: Path) -> None:
     """~/.cursor is shared with the Cursor IDE; its extensions are not CLI state."""
     home, dest = tmp_path / "home", tmp_path / "dest"

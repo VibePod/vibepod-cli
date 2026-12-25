@@ -384,6 +384,16 @@ def _is_codex_oauth_login(agent: str, passthrough_args: list[str]) -> bool:
     )
 
 
+def _env_dir(env: Mapping[str, str] | None, name: str, default: str) -> str:
+    """The absolute directory *name* sets in the agent env, else *default*.
+
+    Only trailing slashes come off, so ``/`` stays the root and the path is the
+    one the agent sees. A relative value has no fixed location in the container.
+    """
+    value = (env or {}).get(name, "")
+    return value.rstrip("/") if value.startswith("/") else default
+
+
 def _agent_skill_paths(agent: str, env: Mapping[str, str] | None = None) -> list[str]:
     """Container paths where each agent auto-discovers SKILL.md folders.
 
@@ -431,15 +441,9 @@ def _agent_skill_paths(agent: str, env: Mapping[str, str] | None = None) -> list
     if agent == "hermes":
         return ["/opt/data/.agents/skills"]
     if agent == "junie":
-        junie_home = (env or {}).get("JUNIE_HOME", "").strip().rstrip("/")
-        if not junie_home.startswith("/"):
-            junie_home = "/config/.junie"
-        return [f"{junie_home}/skills"]
+        return [f"{_env_dir(env, 'JUNIE_HOME', '/config/.junie')}/skills"]
     if agent == "eca":
-        config_home = (env or {}).get("XDG_CONFIG_HOME", "").strip().rstrip("/")
-        if not config_home.startswith("/"):
-            config_home = "/config/.config"
-        return [f"{config_home}/eca/skills"]
+        return [f"{_env_dir(env, 'XDG_CONFIG_HOME', '/config/.config')}/eca/skills"]
     if agent in (
         "codex",
         "opencode",

@@ -4228,6 +4228,10 @@ def test_eca_skill_paths_follow_xdg_config_home() -> None:
     ]
     # A relative XDG_CONFIG_HOME has no fixed container location; keep the default.
     assert _agent_skill_paths("eca", {"XDG_CONFIG_HOME": "cfg"}) == ["/config/.config/eca/skills"]
+    # The root stays the root, and the path is the one ECA gets, unchanged.
+    assert _agent_skill_paths("eca", {"XDG_CONFIG_HOME": "/"}) == ["/eca/skills"]
+    assert _agent_skill_paths("eca", {"XDG_CONFIG_HOME": "/cfg "}) == ["/cfg /eca/skills"]
+    assert _agent_skill_paths("junie", {"JUNIE_HOME": "/"}) == ["/skills"]
 
 
 def test_junie_skills_follow_junie_home_override(
