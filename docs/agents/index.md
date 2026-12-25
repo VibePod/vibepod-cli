@@ -1722,7 +1722,9 @@ all projects on the profile; see
 
 **Skills.** Skills installed via `vp skills` are mounted at
 `/config/.config/eca/skills/<id>`, ECA's own global skills directory, and
-picked up automatically.
+picked up automatically. An absolute `XDG_CONFIG_HOME` set in `agents.eca.env`
+or with `-e` moves them to `$XDG_CONFIG_HOME/eca/skills/<id>`, where ECA then
+looks.
 
 **Editor integration.** ECA's editor plugins talk to `eca server` over ECA's
 own protocol, not the Agent Client Protocol, so `vp run eca --acp` is not

@@ -414,6 +414,7 @@ def _agent_skill_paths(agent: str, env: Mapping[str, str] | None = None) -> list
         the agent env sets another absolute JUNIE_HOME
         (~/.agents/skills/ only at project level, as <project>/.agents/skills/)
       - eca      reads $XDG_CONFIG_HOME/eca/skills/ → /config/.config/eca/skills/
+        unless the agent env sets another absolute XDG_CONFIG_HOME
         (also ~/.agents/skills/, but its server takes ~ from the passwd entry,
         not HOME, and rootless Podman generates that entry with another home)
 
@@ -435,7 +436,10 @@ def _agent_skill_paths(agent: str, env: Mapping[str, str] | None = None) -> list
             junie_home = "/config/.junie"
         return [f"{junie_home}/skills"]
     if agent == "eca":
-        return ["/config/.config/eca/skills"]
+        config_home = (env or {}).get("XDG_CONFIG_HOME", "").strip().rstrip("/")
+        if not config_home.startswith("/"):
+            config_home = "/config/.config"
+        return [f"{config_home}/eca/skills"]
     if agent in (
         "codex",
         "opencode",

@@ -4218,6 +4218,18 @@ def test_junie_skill_paths_use_junie_home() -> None:
     assert _agent_skill_paths("junie", {"JUNIE_HOME": "junie"}) == ["/config/.junie/skills"]
 
 
+def test_eca_skill_paths_follow_xdg_config_home() -> None:
+    """ECA reads user skills from $XDG_CONFIG_HOME/eca/skills."""
+    from vibepod.commands.run import _agent_skill_paths
+
+    assert _agent_skill_paths("eca") == ["/config/.config/eca/skills"]
+    assert _agent_skill_paths("eca", {"XDG_CONFIG_HOME": "/config/custom/"}) == [
+        "/config/custom/eca/skills",
+    ]
+    # A relative XDG_CONFIG_HOME has no fixed container location; keep the default.
+    assert _agent_skill_paths("eca", {"XDG_CONFIG_HOME": "cfg"}) == ["/config/.config/eca/skills"]
+
+
 def test_junie_skills_follow_junie_home_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
