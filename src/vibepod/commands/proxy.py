@@ -325,6 +325,32 @@ def _mounts(container: Any, directory: Path) -> bool:
     )
 
 
+# States in which an agent's processes are alive and keep the CA they trust.
+_LIVE_AGENT_STATES = frozenset({"running", "paused", "restarting"})
+
+
+def _agent_containers(manager: DockerManager) -> list[Any]:
+    try:
+        return [
+            container
+            for container in manager.list_managed(all_containers=True)
+            if (getattr(container, "labels", None) or {}).get("vibepod.agent")
+        ]
+    except DockerClientError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
+
+
+def _refuse_live_agents(agents: list[Any]) -> None:
+    live = sorted(str(c.name) for c in agents if getattr(c, "status", "") in _LIVE_AGENT_STATES)
+    if live:
+        error(
+            f"Agents are running or paused and trust the current CA: {escape(', '.join(live))}. "
+            "Stop them first (vp stop --all).",
+        )
+        raise typer.Exit(1)
+
+
 @app.command("rotate-ca")
 def proxy_rotate_ca(
     yes: Annotated[bool, typer.Option("-y", "--yes", help="Do not ask for confirmation")] = False,
@@ -342,22 +368,8 @@ def proxy_rotate_ca(
         error(str(exc))
         raise typer.Exit(EXIT_DOCKER_NOT_RUNNING) from exc
 
-    try:
-        agents = [
-            container
-            for container in manager.list_managed(all_containers=True)
-            if (getattr(container, "labels", None) or {}).get("vibepod.agent")
-        ]
-    except DockerClientError as exc:
-        error(str(exc))
-        raise typer.Exit(1) from exc
-    running = sorted(str(c.name) for c in agents if getattr(c, "status", "") == "running")
-    if running:
-        error(
-            f"Agents are running and trust the current CA: {escape(', '.join(running))}. "
-            "Stop them first (vp stop --all).",
-        )
-        raise typer.Exit(1)
+    agents = _agent_containers(manager)
+    _refuse_live_agents(agents)
     # Containers from before certificate-only mounts bind the whole CA dir,
     # so restarting one with `docker start` would show it the new key too.
     mounting = sorted(str(c.name) for c in agents if _mounts(c, ca_dir))
@@ -373,6 +385,8 @@ def proxy_rotate_ca(
             f"Replace the proxy CA in {ca_dir}? Agents started afterwards trust only the new one.",
             abort=True,
         )
+        # An agent may have started while the prompt waited.
+        _refuse_live_agents(_agent_containers(manager))
 
     existing = manager.find_proxy()
     if existing:

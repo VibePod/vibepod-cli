@@ -123,9 +123,15 @@ class _RotateManager(_FakeManager):
 
     def list_managed(self, all_containers: bool = False):
         labels = {"vibepod.managed": "true", "vibepod.agent": "x"}
+        agents = self._agents() if callable(self._agents) else self._agents
         containers = [
-            SimpleNamespace(name=name, labels=labels, status="running", attrs={"Mounts": []})
-            for name in self._agents
+            SimpleNamespace(
+                name=agent if isinstance(agent, str) else agent[0],
+                labels=labels,
+                status="running" if isinstance(agent, str) else agent[1],
+                attrs={"Mounts": []},
+            )
+            for agent in agents
         ]
         if all_containers:
             containers += [
@@ -192,6 +198,40 @@ def test_rotate_ca_refuses_while_agents_run(monkeypatch, tmp_path: Path, capsys)
 
     assert exc_info.value.exit_code == 1
     assert "vibepod-claude-1" in capsys.readouterr().out
+    assert "container.remove" not in events
+    assert (ca_dir / "mitmproxy-ca.pem").exists()
+
+
+@pytest.mark.parametrize("status", ["paused", "restarting"])
+def test_rotate_ca_refuses_while_agents_are_paused_or_restarting(
+    monkeypatch,
+    tmp_path: Path,
+    capsys,
+    status: str,
+) -> None:
+    """A paused agent keeps the old CA in memory and resumes against the new one."""
+    events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=[("vibepod-claude-1", status)])
+
+    with pytest.raises(typer.Exit) as exc_info:
+        proxy_cmd.proxy_rotate_ca(yes=True)
+
+    assert exc_info.value.exit_code == 1
+    assert "vibepod-claude-1" in capsys.readouterr().out
+    assert "container.remove" not in events
+    assert (ca_dir / "mitmproxy-ca.pem").exists()
+
+
+def test_rotate_ca_checks_again_after_the_prompt(monkeypatch, tmp_path: Path, capsys) -> None:
+    """An agent started while the prompt waited still blocks the rotation."""
+    listings = iter([[], ["vibepod-claude-late"]])
+    events, ca_dir = _rotate_setup(monkeypatch, tmp_path, agents=lambda: next(listings))
+    monkeypatch.setattr(proxy_cmd.typer, "confirm", lambda *args, **kwargs: True)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        proxy_cmd.proxy_rotate_ca(yes=False)
+
+    assert exc_info.value.exit_code == 1
+    assert "vibepod-claude-late" in capsys.readouterr().out
     assert "container.remove" not in events
     assert (ca_dir / "mitmproxy-ca.pem").exists()
 

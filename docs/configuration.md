@@ -513,7 +513,7 @@ vp proxy rotate-ca
 
 It removes the proxy container and the CA files, starts the proxy again, which
 creates a new CA, and publishes the new certificate. It refuses to run while
-agents are running, since they trust only the old CA.
+agents are running, paused or restarting, since they trust only the old CA.
 
 [Strict network mode](#strict-network-mode), on by default, needs the proxy, so
 turn both off together. To disable the proxy globally:
