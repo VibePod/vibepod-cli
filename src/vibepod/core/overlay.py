@@ -16,6 +16,7 @@ identically named ones.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import os
@@ -165,19 +166,31 @@ def overlay_image_tag(agent: str, slug: str, digest: str) -> str:
     return f"{overlay_repository(agent, slug)}:{digest}"
 
 
+# What os.open reports for a path that is no longer a regular file: removed,
+# a symlink (O_NOFOLLOW: ELOOP, EMLINK on FreeBSD), a socket, or a parent
+# directory swapped for something else.
+_SWAPPED_ERRNOS = frozenset(
+    {errno.ENOENT, errno.ELOOP, errno.EMLINK, errno.ENOTDIR, errno.ENXIO},
+)
+
+
 def _read_regular(path: Path) -> tuple[bytes, int] | None:
     """Return the bytes and mode of *path* if it is a regular file, else None.
 
     Opened without following a symlink and without blocking on a FIFO, and
     checked on the open file: a file swapped for something else after the
-    context was listed is left out instead of followed.
+    context was listed is left out instead of followed. Any other failure to
+    read it (no permission, an I/O error) is raised: the snapshot would be
+    incomplete, and the build and the trust preview would silently miss it.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
-    except OSError:
-        return None
+    except OSError as exc:
+        if exc.errno in _SWAPPED_ERRNOS:
+            return None
+        raise
     with os.fdopen(fd, "rb") as handle:
         mode = os.fstat(handle.fileno()).st_mode
         if not stat.S_ISREG(mode):

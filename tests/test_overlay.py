@@ -267,6 +267,48 @@ def test_files_under_symlinked_dir_excluded(tmp_path: Path) -> None:
     assert "linked/data.txt" not in entries
 
 
+def test_a_file_swapped_after_listing_is_left_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removed, or replaced by a symlink, between listing and reading: not followed."""
+    dockerfile = _make_overlay(tmp_path)
+    (dockerfile.parent / "kept.txt").write_bytes(b"kept\n")
+    gone = dockerfile.parent / "gone.txt"
+    swapped = dockerfile.parent / "swapped.txt"
+    listed = [dockerfile.parent / "kept.txt", gone, swapped]
+    monkeypatch.setattr(overlay, "_context_files", lambda _dockerfile: listed)
+    _symlink_or_skip(tmp_path / "outside.txt", swapped)
+    (tmp_path / "outside.txt").write_bytes(b"secret\n")
+
+    entries = _read_tar(overlay.build_context_tar("base:latest", dockerfile))
+
+    assert set(entries) == {"Dockerfile", "kept.txt"}
+
+
+def test_a_context_file_that_cannot_be_read_fails_the_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snapshot without the file would build, and be trusted, as if it were complete."""
+    dockerfile = _make_overlay(tmp_path)
+    unreadable = dockerfile.parent / "secret.txt"
+    unreadable.write_bytes(b"data\n")
+    real_open = os.open
+
+    def deny(path, flags, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if Path(path) == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(overlay.os, "open", deny)
+
+    with pytest.raises(PermissionError):
+        overlay.build_context_tar("base:latest", dockerfile)
+    with pytest.raises(PermissionError):
+        overlay.overlay_contexts(tmp_path)
+
+
 def test_find_overlay_dockerfile_rejects_symlinked_dockerfile(tmp_path: Path) -> None:
     outside = tmp_path / "outside-dockerfile"
     outside.write_bytes(b"RUN echo outside\n")
@@ -491,6 +533,28 @@ def test_apply_overlay_if_enabled_calls_core(
     )
     assert result == "vibepod/overlay-claude:abc"
     assert calls["args"] == ("mgr", tmp_path, "claude", "base:latest", True)
+
+
+def test_apply_overlay_if_enabled_reports_an_unreadable_overlay(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    def fail(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise PermissionError(13, "Permission denied", "secret.txt")
+
+    monkeypatch.setattr(launch.overlay, "apply_overlay", fail)
+    with pytest.raises(typer.Exit):
+        launch.apply_overlay_if_enabled(
+            manager="mgr",
+            workspace_path=tmp_path,
+            agent="claude",
+            image="base:latest",
+            agent_cfg={},
+            no_overlay=False,
+            rebuild_overlay=False,
+        )
+    assert "Could not read the project overlay" in capsys.readouterr().out
 
 
 def test_apply_overlay_if_enabled_respects_no_overlay_flag(
