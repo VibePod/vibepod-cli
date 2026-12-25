@@ -9,10 +9,12 @@ down to *where the tool lives*:
 | [Headroom](https://github.com/headroomlabs-ai/headroom) | Compression proxy: shrinks tool output, logs and files before they reach the model | Its own container | [Service on the VibePod network](#services-on-the-vibepod-network) |
 | [RTK](https://github.com/rtk-ai/rtk) | Rewrites shell commands so the agent reads compact output | Inside the agent container | [Tool in the agent image](#tools-inside-the-agent-container) |
 | [Graphify](https://github.com/Graphify-Labs/graphify) | Knowledge graph of the codebase the agent can query instead of grepping | Inside the agent container | [Tool in the agent image](#tools-inside-the-agent-container) |
+| [ECC](https://github.com/affaan-m/ECC) | Claude Code plugin: subagents, skills, slash commands and hooks | Inside the agent container | [Tool in the agent image](#tools-inside-the-agent-container) |
 
 Both patterns use configuration VibePod already has — no plugin or code change
 is involved. This page describes each pattern once and then applies it to the
-four tools from [issue #130](https://github.com/VibePod/vibepod-cli/issues/130).
+four tools from [issue #130](https://github.com/VibePod/vibepod-cli/issues/130)
+and to ECC.
 
 ## Services on the VibePod network
 
@@ -562,6 +564,93 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
 
 Keep the shared `.vibepod/overlay/Dockerfile` only if other agents should get
 RTK too; Claude no longer reads it, so the RTK lines live in both files.
+
+## ECC
+
+[ECC](https://github.com/affaan-m/ECC) is a Claude Code plugin: subagents,
+skills, slash commands and hooks for planning, review and testing. Its usual
+install (`/plugin marketplace add …`) downloads into the config dir at
+runtime. An overlay bakes a pinned copy into the image instead, so the plugin
+needs no network when the agent starts and changes only when the fragment
+does.
+
+**1. Bake the plugin into an overlay**
+
+```dockerfile
+# .vibepod/overlay/claude/Dockerfile — no FROM line
+ARG ECC_VERSION=2.2.3
+ADD https://github.com/affaan-m/ECC/archive/refs/tags/v${ECC_VERSION}.tar.gz /tmp/ecc.tar.gz
+# SHA-256 of the v2.2.3 source archive; update it with the version.
+RUN echo "7b49131274c2ae625f537c4ced312bef7a707b31d3bff491a71dcab7267698b6  /tmp/ecc.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/ecc \
+    && tar -xzf /tmp/ecc.tar.gz -C /opt/ecc --strip-components=1 --no-same-owner \
+    && chmod -R a+rX /opt/ecc \
+    && rm /tmp/ecc.tar.gz
+```
+
+- **`/opt/ecc`, not `/claude`** — the config dir is a host mount at runtime,
+  so a plugin copied there at build time would be shadowed.
+- **Pinned and verified** — as for RTK, the hash is written into the fragment.
+  GitHub builds source archives on request; if the hash stops matching, check
+  that the tag still points at the commit you reviewed before you update it.
+- **`chmod -R a+rX`** — the overlay builds as root, the agent runs as your
+  user.
+- **Per-agent fragment** — the plugin is about 70 MB and only Claude loads
+  it this way. If the project also uses RTK or Graphify for Claude, their
+  lines go into the same file (see the warning above).
+
+ECC needs Node 18 or newer and Git; the `vibepod/claude` image ships both.
+
+**2. Load it**
+
+Per run, with nothing written to the config dir:
+
+```bash
+vp run claude -- --plugin-dir /opt/ecc
+```
+
+Or register it once, in a running `vp run claude` session:
+
+```text
+! claude plugin marketplace add /opt/ecc
+! claude plugin install ecc@ecc
+```
+
+Claude Code then enables the plugin in `/claude/settings.json` and copies it
+into `/claude/plugins/`, so it is on for every project of that profile —
+including projects without the overlay, where the `/opt/ecc` marketplace path
+does not exist. Prefer `--plugin-dir`, or a dedicated
+[profile](profiles.md), to keep ECC scoped to the projects that opted in.
+
+**3. Optional: hooks, rules and session memory**
+
+- **Hooks** — the plugin's hooks run on tool calls in every session that
+  loads it. `ECC_HOOK_PROFILE` (`minimal`, `standard`, `strict`) and
+  `ECC_DISABLED_HOOKS` tune them, and the plugin's `hooks_enabled` option
+  keeps the skills and commands without the hooks. Set the variables with an
+  `ENV` line in the fragment or under `agents.claude.env`.
+- **Rules** — Claude Code plugins cannot ship rules. Copy the packs you want
+  into the project and commit them:
+
+    ```text
+    ! mkdir -p .claude/rules/ecc && cp -R /opt/ecc/rules/common .claude/rules/ecc/
+    ```
+
+- **Session memory** — ECC writes its session summaries and learned skills to
+  `$HOME/.claude`. In the container that is the agent user's home, not the
+  `/claude` mount, so they are gone when the container exits. To keep them,
+  point ECC at a persisted directory in the fragment:
+
+    ```dockerfile
+    ENV ECC_AGENT_DATA_HOME=/claude
+    ```
+
+    `/claude` is shared by every project of the profile, so what ECC learns
+    in one project is loaded in the next. A path inside the workspace (for
+    example `/workspace/.ecc`, added to `.gitignore`) keeps it per project.
+
+ECC also has adapters for Codex, OpenCode, Gemini CLI and other agents; each
+installs into that agent's own config directory, which is not covered here.
 
 ## Verifying the wiring
 

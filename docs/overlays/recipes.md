@@ -291,11 +291,12 @@ connected.
   `Authorization` header to `http://vibepod-board:3000/mcp` directly; that
   needs no overlay at all.
 
-## Agent tooling: RTK and Graphify
+## Agent tooling: RTK, Graphify and ECC
 
-Fragments that install [RTK](https://github.com/rtk-ai/rtk) and
-[Graphify](https://github.com/Graphify-Labs/graphify) into the agent image —
-together with the hook or skill registration they need — live on the
+Fragments that install [RTK](https://github.com/rtk-ai/rtk),
+[Graphify](https://github.com/Graphify-Labs/graphify) and the
+[ECC](https://github.com/affaan-m/ECC) plugin into the agent image —
+together with the hook, skill or plugin registration they need — live on the
 [External tools](../integrations.md#tools-inside-the-agent-container) page.
 
 ## Contributing a recipe
