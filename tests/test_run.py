@@ -3530,6 +3530,38 @@ def test_run_waits_once_for_a_missing_proxy_ca(monkeypatch, tmp_path: Path) -> N
     assert 10 <= clock[0] - 1000.0 <= 11
 
 
+def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(monkeypatch, tmp_path: Path) -> None:
+    """A launch that stops at the CA copy leaves no launch policy or herdr pane report behind."""
+    captured, _, _ = _ca_proxy_setup(monkeypatch, tmp_path)
+    events: list[str] = []
+
+    def _fail_publish(ca_dir: Path) -> tuple[Path, bool]:
+        raise OSError("disk full")
+
+    monkeypatch.setenv("HERDR_PANE_ID", "pane-1")
+    monkeypatch.setattr(run_cmd, "_reexec_with_herdr_hint", lambda *a, **kw: None)
+    monkeypatch.setattr(run_cmd, "_herdr_pane_reporting_enabled", lambda *a, **kw: True)
+    monkeypatch.setattr(run_cmd, "_apply_herdr_if_enabled", lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(run_cmd, "_report_herdr_metadata", lambda agent: events.append("report"))
+    monkeypatch.setattr(run_cmd, "_release_herdr_agent", lambda agent: events.append("release"))
+    monkeypatch.setattr(run_cmd, "_clear_herdr_metadata", lambda agent: events.append("clear"))
+    policy_id = "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(run_cmd, "_materialize_launch_policy", lambda *a, **kw: policy_id)
+    monkeypatch.setattr(
+        run_cmd,
+        "remove_container_policy",
+        lambda config, policy_id: events.append(f"remove {policy_id}"),
+    )
+    monkeypatch.setattr(run_cmd, "_publish_proxy_ca", _fail_publish)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert exc_info.value.exit_code == 1
+    assert "run" not in captured
+    assert events == ["report", f"remove {policy_id}", "release", "clear"]
+
+
 def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> None:
     """A pulled newer proxy image must replace the running pre-update container."""
     events: list[str] = []

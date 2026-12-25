@@ -1681,6 +1681,45 @@ def test_task_create_mounts_only_the_proxy_ca_certificate(
     assert proxy_calls[0]["ca_dir"] == ca_dir.resolve()
 
 
+def test_task_create_removes_the_policy_when_the_proxy_ca_cannot_be_published(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    stub = _CapturingDockerManager()
+    stub.ensure_proxy = lambda **kwargs: None  # type: ignore[method-assign]
+    removed: list[str] = []
+
+    def _fail_publish(ca_dir: Path) -> tuple[Path, bool]:
+        raise OSError("disk full")
+
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    policy_id = "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(task_cmd, "materialize_launch_policy", lambda *a, **kw: policy_id)
+    monkeypatch.setattr(
+        task_cmd,
+        "remove_container_policy",
+        lambda config, policy_id: removed.append(policy_id),
+    )
+    monkeypatch.setattr(task_cmd, "publish_proxy_ca", _fail_publish)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+
+    with pytest.raises(typer.Exit) as exc_info:
+        task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert exc_info.value.exit_code == 1
+    assert stub.run_kwargs is None
+    assert removed == [policy_id]
+
+
 def test_hermes_headless_command_is_not_overridden() -> None:
     # -z/--oneshot takes the prompt as its value, so the generic
     # base_command + ikwid + headless_prefix + [prompt] path is correct and no

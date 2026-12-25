@@ -1265,6 +1265,9 @@ def run(
             )
         except (DockerClientError, ValueError) as exc:
             error(str(exc))
+            if herdr_pane:
+                _release_herdr_agent(selected_agent)
+                _clear_herdr_metadata(selected_agent)
             raise typer.Exit(1) from exc
 
         _apply_proxy_env(merged_env, proxy_policy_id)
@@ -1276,6 +1279,11 @@ def run(
                 public_ca_dir, ca_published = _publish_proxy_ca(proxy_ca_dir)
             except OSError as exc:
                 error(f"Could not copy the proxy CA certificate for the agent: {exc}")
+                # No container will reference the policy or the pane report.
+                remove_container_policy(config, proxy_policy_id)
+                if herdr_pane:
+                    _release_herdr_agent(selected_agent)
+                    _clear_herdr_metadata(selected_agent)
                 raise typer.Exit(1) from exc
             if not ca_published:
                 warning(
