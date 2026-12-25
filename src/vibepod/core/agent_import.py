@@ -311,6 +311,34 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # ~/.config/eca belongs to ECA alone, and its skills/ is where the pod
+    # mounts VibePod's skills too. The shared ~/.agents/skills is not listed:
+    # ECA resolves ~ from the passwd entry, which is not always the persisted
+    # mount (see _agent_skill_paths).
+    "eca": (
+        ImportEntry(
+            ".config/eca/config.json",
+            ".config/eca/config.json",
+            "credentials",
+            note=(
+                "/login saves the API key of key-based providers into config.json, "
+                "so it is treated as a credential."
+            ),
+        ),
+        ImportEntry(".config/eca/AGENTS.md", ".config/eca/AGENTS.md", "memory"),
+        ImportEntry(".config/eca/rules", ".config/eca/rules", "memory"),
+        ImportEntry(".config/eca/skills", ".config/eca/skills", "skills"),
+        ImportEntry(".config/eca/commands", ".config/eca/commands", "skills"),
+        ImportEntry(".config/eca/agents", ".config/eca/agents", "skills"),
+        ImportEntry(".config/eca/hooks", ".config/eca/hooks", "hooks"),
+        ImportEntry(".config/eca", ".config/eca", "settings"),
+        ImportEntry(
+            ".cache/eca/db.transit.json",
+            ".cache/eca/db.transit.json",
+            "credentials",
+            note="Subscription logins (OAuth tokens) and MCP server logins.",
+        ),
+    ),
 }
 
 
@@ -328,6 +356,10 @@ class AgentRoot:
     exclude: tuple[str, ...] = ()
     #: Host environment variable that relocates this directory (an absolute path).
     env: str | None = None
+    #: Where the root lives under the directory ``env`` names, when that is a
+    #: base directory shared with other tools (``XDG_CONFIG_HOME``) rather than
+    #: the root itself. Such a base is honoured only as an absolute path.
+    env_path: str = ""
 
 
 #: The agent-specific directories under the source home. Generic parents such
@@ -366,6 +398,19 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
     ),
+    # ~/.cache/eca also holds every workspace's chats (keyed by its host path,
+    # which a pod at /workspace never matches), plugin checkouts, tool-call
+    # outputs and eca-cli's managed copy of the server, so only the logins
+    # file is a root: the rest of the cache is neither copied nor reported.
+    "eca": (
+        AgentRoot(".config/eca", ".config/eca", env="XDG_CONFIG_HOME", env_path="eca"),
+        AgentRoot(
+            ".cache/eca/db.transit.json",
+            ".cache/eca/db.transit.json",
+            env="XDG_CACHE_HOME",
+            env_path="eca/db.transit.json",
+        ),
+    ),
 }
 
 
@@ -385,9 +430,17 @@ def env_root_overrides(agent: str, environ: Mapping[str, str]) -> dict[str, Path
     overrides: dict[str, Path] = {}
     for root in agent_roots(agent):
         value = environ.get(root.env) if root.env else None
-        if value:
-            # Resolved the way the agent resolves it (Vibe: expanduser().resolve()).
-            overrides[root.source] = Path(value).expanduser().resolve()
+        if not value:
+            continue
+        # Resolved the way the agent resolves it (Vibe: expanduser().resolve()).
+        base = Path(value).expanduser()
+        if root.env_path:
+            # The XDG spec has a relative base ignored.
+            if not base.is_absolute():
+                continue
+            overrides[root.source] = _source_dir(base.resolve(), root.env_path)
+        else:
+            overrides[root.source] = base.resolve()
     return overrides
 
 
@@ -491,12 +544,15 @@ def _source_dir(source_root: Path, relative: str) -> Path:
     Dotfile managers (stow, chezmoi, ...) commonly make an agent directory, or a
     parent such as ``~/.config``, a symlink. That one hop is resolved here; the
     per-file symlink rules then apply relative to the resolved directory, so
-    nothing inside it can point back out.
+    nothing inside it can point back out. A root that is a file (ECA's logins)
+    keeps its own link, so the per-file rule still skips it.
     """
     path = source_root / relative
-    if _has_symlink_component(path, source_root):
-        return path.resolve()
-    return path
+    if not _has_symlink_component(path, source_root):
+        return path
+    if path.is_symlink() and not path.is_dir():
+        return path.parent.resolve() / path.name
+    return path.resolve()
 
 
 def plan_import(
