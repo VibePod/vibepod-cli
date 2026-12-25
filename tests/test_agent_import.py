@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from vibepod.constants import SUPPORTED_AGENTS
+from vibepod.core import agent_import
 from vibepod.core.agent_import import (
     AGENT_ROOTS,
     ALL_CATEGORIES,
@@ -619,6 +620,114 @@ def test_symlinked_destination_directory_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_source_swapped_for_a_symlink_after_planning_is_not_copied(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    source = home / ".claude" / "settings.json"
+    _write(source, "{}")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    secret = tmp_path / "id_ed25519"
+    secret.write_text("private key")
+    source.unlink()
+    source.symlink_to(secret)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    assert [path for path, _ in result.failed] == [source]
+    assert not (dest / "settings.json").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_source_swapped_for_a_fifo_after_planning_is_not_copied(tmp_path: Path) -> None:
+    """A pipe planted after planning is refused without blocking on the open."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    source = home / ".claude" / "settings.json"
+    _write(source, "{}")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    source.unlink()
+    os.mkfifo(source)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    assert result.failed == [(source, f"{source}: not a regular file, not copied")]
+    assert not (dest / "settings.json").exists()
+
+
+@pytest.mark.skipif(
+    not agent_import._DIR_FD_WRITES,
+    reason="needs O_NOFOLLOW and dir_fd support",
+)
+def test_source_directory_swapped_for_a_symlink_after_planning_is_not_copied(
+    tmp_path: Path,
+) -> None:
+    """A source directory replaced by a symlink after planning is not followed."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    planted = home / ".claude" / "commands" / "x"
+    _write(planted / "id_ed25519", "planted")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES | {"credentials"})
+    assert [f.source for f in plan.files] == [planted / "id_ed25519"]
+    secrets_dir = tmp_path / "ssh"
+    _write(secrets_dir / "id_ed25519", "host private key")
+    (planted / "id_ed25519").unlink()
+    planted.rmdir()
+    planted.symlink_to(secrets_dir, target_is_directory=True)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    source = planted / "id_ed25519"
+    assert result.failed == [(source, f"{source}: source path contains a symlink, not copied")]
+    assert not (dest / "commands" / "x" / "id_ed25519").exists()
+
+
+@pytest.mark.skipif(
+    not agent_import._DIR_FD_WRITES,
+    reason="needs O_NOFOLLOW and dir_fd support",
+)
+def test_destination_directory_that_is_a_file_keeps_its_error(tmp_path: Path) -> None:
+    """Only a symlink is reported as one; a file in the way gets its own error."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".claude" / "commands" / "ship.md", "body")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    _write(dest / "commands", "not a directory")
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    message = result.failed[0][1]
+    assert "symlink" not in message
+    assert str(dest / "commands" / "ship.md") in message
+    assert (dest / "commands").read_text() == "not a directory"
+
+
+@pytest.mark.skipif(
+    not agent_import._DIR_FD_WRITES,
+    reason="needs O_NOFOLLOW and dir_fd support",
+)
+def test_destination_directory_swapped_after_the_checks_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory replaced by a symlink between the path checks and the write is refused."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".claude" / "commands" / "ship.md", "body")
+    plan = plan_import("claude", home, dest, DEFAULT_CATEGORIES)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest.mkdir()
+    (dest / "commands").symlink_to(outside, target_is_directory=True)
+    # Lose the race: the path checks ran before the symlink was planted.
+    monkeypatch.setattr(agent_import, "_has_symlink_component", lambda path, root: False)
+
+    result = apply_import(plan, force=True)
+
+    assert result.copied == 0
+    assert "symlink" in result.failed[0][1]
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
 def test_apply_rechecks_destination_symlinks(tmp_path: Path) -> None:
     """A symlink planted between planning and applying is still refused."""
     home, dest = tmp_path / "home", tmp_path / "dest"
@@ -668,9 +777,13 @@ def test_credential_is_never_visible_with_a_wider_mode(
     modes: list[int] = []
     real_replace = os.replace
 
-    def _replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        modes.append(stat.S_IMODE(os.stat(src).st_mode))
-        real_replace(src, dst)
+    def _replace(
+        src: str | os.PathLike[str],
+        dst: str | os.PathLike[str],
+        **dir_fds: int | None,
+    ) -> None:
+        modes.append(stat.S_IMODE(os.stat(src, dir_fd=dir_fds.get("src_dir_fd")).st_mode))
+        real_replace(src, dst, **dir_fds)
 
     monkeypatch.setattr("vibepod.core.agent_import.os.replace", _replace)
     apply_import(plan, force=False)
