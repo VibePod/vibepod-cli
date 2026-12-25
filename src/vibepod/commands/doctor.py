@@ -433,6 +433,13 @@ def herdr_doctor(
 
     console.print()
     console.print("[bold]Binary[/bold]")
+    if herdr_core.container_wiring_enabled():
+        warning(
+            "  container wiring on (`herdr: true` in the global config): agents can control "
+            "herdr, and so run commands on this host",
+        )
+    else:
+        info("  container wiring off (default); `herdr: true` in the global config enables it")
     binary = herdr_core.resolve_binary()
     if binary is None:
         # not fatal: state reporting also works over the socket alone
