@@ -269,16 +269,9 @@ def proxy_start() -> None:
     proxy_cfg = config.get("proxy", {})
 
     proxy_image = str(proxy_cfg.get("image", "vibepod/proxy:latest"))
-    db_path = (
-        Path(str(proxy_cfg.get("db_path", "~/.config/vibepod/proxy/proxy.db")))
-        .expanduser()
-        .resolve()
-    )
-    ca_dir = (
-        Path(str(proxy_cfg.get("ca_dir", "~/.config/vibepod/proxy/mitmproxy")))
-        .expanduser()
-        .resolve()
-    )
+    # The same paths agent launches and rotate-ca use, so an empty ca_dir
+    # falls back to the folder next to the database, not the working dir.
+    db_path, ca_dir = _proxy_paths(config)
     network_name = str(config.get("network", "vibepod-network"))
     # Marks a CA the proxy is about to create, so `vp run` never mistakes it
     # for one from before certificate-only mounts.

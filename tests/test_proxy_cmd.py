@@ -279,3 +279,24 @@ def test_proxy_start_marks_the_ca_it_creates(monkeypatch, tmp_path: Path, capsys
     (ca_dir / "mitmproxy-ca.pem").write_text("key")
 
     assert not launch.take_proxy_ca_exposure_notice(ca_dir)
+
+
+def test_proxy_start_puts_an_empty_ca_dir_next_to_the_database(monkeypatch, tmp_path: Path) -> None:
+    """`vp proxy start` and agent launches must agree on where the CA lives."""
+    events: list[str] = []
+    captured: dict = {}
+    db_path = tmp_path / "proxy" / "proxy.db"
+    config = {"auto_clean": False, "proxy": {"ca_dir": "", "db_path": str(db_path)}}
+    _patch_common(monkeypatch, events, config, updated=False)
+
+    class _CapturingManager(_FakeManager):
+        def ensure_proxy(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(proxy_cmd, "DockerManager", lambda: _CapturingManager(events, False))
+    monkeypatch.chdir(tmp_path)
+
+    proxy_cmd.proxy_start()
+
+    assert captured["ca_dir"] == db_path.resolve().parent / "mitmproxy"
+    assert captured["ca_dir"] == proxy_cmd._proxy_paths(config)[1]
