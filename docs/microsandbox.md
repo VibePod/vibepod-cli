@@ -142,13 +142,17 @@ These need Docker and are rejected, or skipped, with the microsandbox runtime:
 | `agents.<agent>.init` commands           | Rejected; bake setup into the image instead |
 | Project overlays (`.vibepod/overlay/`)   | Rejected; pass `--no-overlay` to skip       |
 | `vp task`                                | Rejected; run it with `VP_RUNTIME=docker`   |
+| Strict network mode (on by default)      | Rejected; pass `--no-strict-network`        |
 | Built-in proxy and its traffic dashboard | Skipped                                     |
 | Session logging and herdr wiring         | Skipped                                     |
 | `vp list`, `vp stop`, `vp attach`        | Docker only; use `msb ls/stop/attach`        |
 
 Without the proxy, the agent's network traffic is neither filtered nor
 recorded: proxy filter rules and the traffic dashboard don't apply to a
-microVM. The microVM isolates the kernel, not the files: the workspace and the
+microVM. For the same reason [strict network
+mode](configuration.md#strict-network-mode) can't confine it, so a launch with
+strict mode on is refused rather than run unconfined: turn it off per run with
+`--no-strict-network`, or with `proxy.strict: false` in the config. The microVM isolates the kernel, not the files: the workspace and the
 agent's config directory, credentials included, are mounted read-write as they
 are with Docker.
 

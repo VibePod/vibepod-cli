@@ -72,6 +72,8 @@ def project(monkeypatch, tmp_path: Path) -> Path:
     """A hermetic config dir plus an allowed workspace as the cwd."""
     monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.delenv("VP_RUNTIME", raising=False)
+    # Strict network mode needs the Docker proxy; see the test that it is refused.
+    monkeypatch.setenv("VP_PROXY_STRICT", "false")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.chdir(workspace)
@@ -486,6 +488,22 @@ def test_run_runtime_flag_overrides_config(fake_msb, project: Path) -> None:
     result = runner.invoke(app, ["run", "codex", "--runtime", "microsandbox"])
     assert result.exit_code == 0, result.output
     assert fake_msb["calls"]()[0]["argv"][-2:] == ["--", "codex"]
+
+
+def test_run_refuses_microsandbox_in_strict_network_mode(
+    fake_msb,
+    project: Path,
+    monkeypatch,
+) -> None:
+    """The microVM can't be confined to the Docker proxy, so it isn't run unconfined."""
+    monkeypatch.delenv("VP_PROXY_STRICT")
+    _write_project_config(project, {"runtime": "microsandbox", "auto_pull": False})
+    result = runner.invoke(app, ["run", "claude"])
+    assert result.exit_code == 1
+    assert "microsandbox runtime cannot honor it" in " ".join(result.output.split())
+    assert fake_msb["calls"]() == []
+    result = runner.invoke(app, ["run", "claude", "--no-strict-network"])
+    assert result.exit_code == 0, result.output
 
 
 def test_run_alias_accepts_runtime_flag(fake_msb, project: Path) -> None:

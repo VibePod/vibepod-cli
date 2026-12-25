@@ -871,6 +871,14 @@ def run(
     # refused launch leaves nothing behind.
     try:
         strict = _strict_network_requested(config, strict_network)
+        if strict and selected_runtime == msb.RUNTIME_MICROSANDBOX:
+            # The proxy runs on Docker and the microVM never reaches it, so the
+            # launch would run unconfined.
+            raise ValueError(
+                "Strict network mode needs the VibePod proxy, which runs on Docker, so the "
+                "microsandbox runtime cannot honor it. Use --no-strict-network (or "
+                "proxy.strict: false) with the microsandbox runtime.",
+            )
         if strict and codex_oauth_login:
             raise ValueError(
                 "`codex login` publishes its OAuth callback port, which strict network "
