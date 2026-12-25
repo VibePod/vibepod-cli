@@ -448,6 +448,40 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         # It takes no prompt argument, has no print mode and ships no Agent
         # Client Protocol server.
     ),
+    "kiro": AgentSpec(
+        "kiro",
+        "aws",
+        DEFAULT_IMAGES["kiro"],
+        "kiro",
+        # `chat` rather than the bare binary: every flag VibePod adds is a
+        # documented `kiro-cli chat` option, and passthrough args such as
+        # `--resume-id <id>` land on it unchanged.
+        ["kiro-cli", "chat"],
+        "/config",
+        # Kiro derives all user state from HOME: ~/.kiro (settings, MCP config
+        # and MCP sign-ins, agents, steering, skills, sessions) and
+        # ~/.local/share/kiro-cli (data.sqlite3, which holds the login). On
+        # Linux without a display the login uses the device flow, so it works
+        # inside the container.
+        # KIRO_NO_AUTO_UPDATE: the image pins a release, so the background
+        # self-update must not replace it. Set here as well as in the image so
+        # an image override cannot bring it back.
+        # No llm_env_map: inference goes through Kiro's own service, with no
+        # OpenAI-compatible base URL to route. HTTP(S)_PROXY, SSL_CERT_FILE and
+        # NODE_EXTRA_CA_CERTS are honoured natively.
+        {"HOME": "/config", "KIRO_NO_AUTO_UPDATE": "1"},
+        ikwid_args=["--trust-all-tools"],
+        # `kiro-cli chat --no-interactive <prompt>` is the documented one-shot
+        # mode. Without --ikwid, tools that need approval are denied. The
+        # harness follows upstream's headless default (V2 unless
+        # --trust-all-tools or a saved chat.agentEngine picks V3).
+        headless_prefix=["--no-interactive"],
+        # The prompt goes after `--` so one starting with "-" is not parsed as
+        # an option; passthrough args move ahead of it.
+        headless_options_before_prompt=True,
+        # Built-in Agent Client Protocol server over stdio.
+        acp_command=["kiro-cli", "acp"],
+    ),
 }
 
 _SHORTCUT_BY_AGENT = {agent: shortcut for shortcut, agent in AGENT_SHORTCUTS.items()}

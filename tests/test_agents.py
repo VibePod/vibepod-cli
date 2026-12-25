@@ -188,6 +188,25 @@ def test_warp_spec_matches_container_contract() -> None:
     assert spec.preview is False
 
 
+def test_kiro_spec_matches_container_contract() -> None:
+    spec = get_agent_spec("kiro")
+    assert spec.id == "kiro"
+    assert spec.provider == "aws"
+    assert spec.image == DEFAULT_IMAGES["kiro"]
+    assert spec.config_subdir == "kiro"
+    assert spec.command == ["kiro-cli", "chat"]
+    assert spec.config_mount_path == "/config"
+    assert spec.extra_env == {"HOME": "/config", "KIRO_NO_AUTO_UPDATE": "1"}
+    assert spec.ikwid_args == ["--trust-all-tools"]
+    assert spec.headless_prefix == ["--no-interactive"]
+    assert spec.headless_options_before_prompt is True
+    assert spec.headless_command is None
+    assert spec.acp_command == ["kiro-cli", "acp"]
+    assert spec.llm_env_map is None
+    assert spec.llm_model_args is None
+    assert spec.preview is False
+
+
 def test_dsh_spec_matches_container_contract() -> None:
     spec = get_agent_spec("dsh")
     assert spec.id == "dsh"
@@ -359,6 +378,7 @@ def test_agents_without_llm_env_map() -> None:
         "junie",
         "cursor",
         "warp",
+        "kiro",
     ):
         spec = get_agent_spec(agent)
         assert spec.llm_env_map is None, f"{agent} should not have llm_env_map"
@@ -386,6 +406,7 @@ def test_acp_commands_match_contract() -> None:
         "cline": ["cline", "--acp"],
         "junie": ["junie", "--acp=true"],
         "cursor": ["cursor-agent", "acp"],
+        "kiro": ["kiro-cli", "acp"],
     }
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)
@@ -405,14 +426,18 @@ def test_in_image_acp_commands_extend_the_launch_command() -> None:
     console script) are exempt.
     """
     external_adapters = {"claude", "codex", "vibe", "pi", "hermes"}
+    # Kiro launches its `chat` subcommand and serves ACP from the `acp`
+    # subcommand of the same binary, so only the binary has to match.
+    subcommand_launchers = {"kiro": 1}
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)
         if spec.acp_command is None or agent in external_adapters:
             continue
         assert spec.command is not None, f"{agent} needs a command to extend"
-        prefix = spec.acp_command[: len(spec.command)]
-        assert prefix == spec.command, (
-            f"{agent} acp_command must start with {spec.command}, got {spec.acp_command}"
+        launcher = spec.command[: subcommand_launchers.get(agent, len(spec.command))]
+        prefix = spec.acp_command[: len(launcher)]
+        assert prefix == launcher, (
+            f"{agent} acp_command must start with {launcher}, got {spec.acp_command}"
         )
 
 

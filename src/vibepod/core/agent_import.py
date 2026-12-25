@@ -311,6 +311,36 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # Kiro keeps its configuration in ~/.kiro ($KIRO_HOME), which it shares
+    # with the Kiro IDE, and its login in ~/.local/share/kiro-cli/data.sqlite3.
+    "kiro": (
+        ImportEntry(".kiro/settings/mcp.json", ".kiro/settings/mcp.json", "mcp"),
+        ImportEntry(".kiro/settings", ".kiro/settings", "settings"),
+        ImportEntry(".kiro/steering", ".kiro/steering", "memory"),
+        ImportEntry(".kiro/agents", ".kiro/agents", "skills"),
+        ImportEntry(".kiro/skills", ".kiro/skills", "skills"),
+        ImportEntry(".kiro/powers", ".kiro/powers", "skills"),
+        ImportEntry(".kiro/workflows", ".kiro/workflows", "skills"),
+        ImportEntry(".kiro/hooks", ".kiro/hooks", "hooks"),
+        SHARED_SKILLS,
+        ImportEntry(".kiro/sessions", ".kiro/sessions", "sessions"),
+        ImportEntry(
+            ".kiro/secrets.json",
+            ".kiro/secrets.json",
+            "credentials",
+            note="MCP server sign-ins.",
+        ),
+        ImportEntry(
+            ".local/share/kiro-cli/data.sqlite3",
+            ".local/share/kiro-cli/data.sqlite3",
+            "credentials",
+            note=(
+                "Holds the Kiro login next to CLI state and V2 chat history. On macOS "
+                "the CLI keeps it outside ~/.local/share, so nothing is copied; log in "
+                "inside the pod."
+            ),
+        ),
+    ),
 }
 
 
@@ -365,6 +395,13 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
     "warp": (
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
+    ),
+    # The Kiro IDE installs its extensions into ~/.kiro/extensions. Of the
+    # CLI's data directory only the listed login database is taken: the rest
+    # is the runtime the CLI unpacks there and per-session binary copies.
+    "kiro": (
+        AgentRoot(".kiro", ".kiro", exclude=("extensions", "extensions/*"), env="KIRO_HOME"),
+        AgentRoot(".local/share/kiro-cli", ".local/share/kiro-cli", exclude=("*",)),
     ),
 }
 

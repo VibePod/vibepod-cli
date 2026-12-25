@@ -123,6 +123,32 @@ def test_warp_hint_ignores_binary_inside_paths() -> None:
     assert build_resume_hint("warp", "vp run warp -- --resume abc\n") is None
 
 
+KIRO_ID = "4c1e9a7b-2d3f-4e5a-9b6c-7d8e9f0a1b2c"
+
+
+def test_detects_kiro_session_end_hint() -> None:
+    output = f"\x1b[2mSession ended.\x1b[0m\r\nResume with: kiro-cli --resume-id {KIRO_ID}\r\n"
+    assert build_resume_hint("kiro", output) == f"vp run kiro -- --resume-id {KIRO_ID}"
+
+
+def test_detects_kiro_chat_resume_hint() -> None:
+    output = (
+        "The session you left was closed and is saved. "
+        f"Open it again with kiro-cli chat --resume-id {KIRO_ID}.\n"
+    )
+    assert build_resume_hint("kiro", output) == f"vp run kiro -- --resume-id {KIRO_ID}"
+
+
+def test_kiro_hint_ignores_placeholder_and_paths() -> None:
+    output = (
+        "find this run with `kiro-cli --list-sessions`, "
+        "then resume it with `kiro-cli --resume-id SESSION_ID`\n"
+    )
+    assert build_resume_hint("kiro", output) is None
+    assert build_resume_hint("kiro", "/usr/local/bin/kiro-cli --resume-id abc\n") is None
+    assert build_resume_hint("kiro", "vp run kiro -- --resume-id abc\n") is None
+
+
 def test_detects_freebuff_continue_hint() -> None:
     output = "freebuff --continue conv-42\n"
     assert build_resume_hint("freebuff", output) == "vp run freebuff -- --continue conv-42"

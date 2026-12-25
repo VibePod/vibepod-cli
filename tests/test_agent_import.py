@@ -154,6 +154,7 @@ _KNOWN_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "cline": (".cline/data/settings/providers.json",),
     "junie": (".junie/secure_credentials.json",),
     "cursor": (".config/cursor/auth.json",),
+    "kiro": (".local/share/kiro-cli/data.sqlite3", ".kiro/secrets.json"),
 }
 
 #: Agents that keep no credential file at all: Warp stores its login only in
@@ -245,6 +246,7 @@ _SHARED_SKILLS_AGENTS = {
     "cline",
     "cursor",
     "warp",
+    "kiro",
 }
 
 
@@ -817,6 +819,70 @@ def test_cursor_ide_extensions_are_not_reported(tmp_path: Path) -> None:
         ("settings", ".cursor/cli-config.json"),
     ]
     assert plan.unclassified == []
+
+
+def test_kiro_import_classifies_config_and_skips_ide_extensions(tmp_path: Path) -> None:
+    """~/.kiro is shared with the Kiro IDE; its extensions are not CLI state."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".kiro" / "settings" / "cli.json", "{}")
+    _write(home / ".kiro" / "settings" / "mcp.json", "{}")
+    _write(home / ".kiro" / "steering" / "style.md", "# Style\n")
+    _write(home / ".kiro" / "agents" / "reviewer.json", "{}")
+    _write(home / ".kiro" / "hooks" / "lint.kiro.hook", "{}")
+    _write(home / ".kiro" / "sessions" / "cli" / "s1.json", "{}")
+    _write(home / ".kiro" / "extensions" / "redhat.vscode-yaml" / "package.json", "{}")
+
+    plan = plan_import("kiro", home, dest, DEFAULT_CATEGORIES)
+
+    # HOME is the mount, so every file keeps its home-relative path.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("hooks", ".kiro/hooks/lint.kiro.hook"),
+        ("mcp", ".kiro/settings/mcp.json"),
+        ("memory", ".kiro/steering/style.md"),
+        ("settings", ".kiro/settings/cli.json"),
+        ("skills", ".kiro/agents/reviewer.json"),
+    ]
+    assert any("--with-sessions" in s.reason for s in plan.skipped)
+    assert plan.unclassified == []
+
+
+def test_kiro_import_takes_only_the_login_database_from_the_data_dir(tmp_path: Path) -> None:
+    """The data dir also holds the unpacked runtime and pinned binary copies."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    data = home / ".local" / "share" / "kiro-cli"
+    _write(data / "data.sqlite3", "db")
+    _write(data / "runtime" / "3.14.0" / "bun", "bin")
+    _write(data / "bin" / "kiro-cli-3.14.0", "bin")
+    _write(home / ".kiro" / "settings" / "cli.json", "{}")
+
+    plan = plan_import(
+        "kiro",
+        home,
+        dest,
+        DEFAULT_CATEGORIES | {"credentials", "sessions", "other"},
+    )
+
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("credentials", ".local/share/kiro-cli/data.sqlite3"),
+        ("settings", ".kiro/settings/cli.json"),
+    ]
+
+
+def test_kiro_home_relocates_the_kiro_directory(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    custom = tmp_path / "work-kiro"
+    _write(custom / "settings" / "cli.json", "{}")
+    _write(custom / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\n---\n")
+    home.mkdir()
+
+    overrides = env_root_overrides("kiro", {"KIRO_HOME": str(custom)})
+    plan = plan_import("kiro", home, dest, DEFAULT_CATEGORIES, root_overrides=overrides)
+
+    assert overrides == {".kiro": custom.resolve()}
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("settings", ".kiro/settings/cli.json"),
+        ("skills", ".kiro/skills/deploy/SKILL.md"),
+    ]
 
 
 def test_junie_home_relocates_the_junie_directory(tmp_path: Path) -> None:

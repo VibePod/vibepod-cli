@@ -148,6 +148,18 @@ _HINT_PATTERNS: dict[str, tuple[tuple[re.Pattern[str], Callable[[re.Match[str]],
             _with_id("--resume"),
         ),
     ),
+    # Kiro prints "Resume with: kiro-cli --resume-id <id>" when a session ends,
+    # and "kiro-cli chat --resume-id <id>" in other notices. Some error
+    # messages carry the literal placeholder SESSION_ID instead of an ID.
+    "kiro": (
+        (
+            re.compile(
+                rf"{_BOUNDARY}kiro-cli[ \t]+(?:chat[ \t]+)?--resume-id[ \t]+"
+                rf"(?!SESSION_ID(?![\w-]))({_TOKEN})",
+            ),
+            _with_id("--resume-id"),
+        ),
+    ),
     # Hermes prints both forms on exit (hermes_cli/cli.py):
     #   hermes --resume <session_id>
     #   hermes -c "<session title>"
