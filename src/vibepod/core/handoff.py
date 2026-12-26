@@ -175,10 +175,7 @@ class _Inspection:
 
     def _real(self, path: Path) -> Path | None:
         """Where *path* leads in the workspace; None when that is elsewhere."""
-        try:
-            real = Path(os.path.realpath(path))
-        except ValueError:  # a zero byte in a pointer to a repository
-            return None
+        real = Path(os.path.realpath(path))
         return real if real == self.root or self.root in real.parents else None
 
     def file(self, path: Path, runner: str) -> None:
@@ -250,7 +247,7 @@ class _Inspection:
                 text = _read(git, _MAX_BYTES)
             except OSError:
                 return
-            if not text.startswith(b"gitdir: "):
+            if not text.startswith(b"gitdir: ") or b"\0" in text:
                 return
             place = git.parent / os.fsdecode(text[8:].rstrip(b"\r\n"))
         real = self._real(place)
