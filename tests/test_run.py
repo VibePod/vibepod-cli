@@ -108,6 +108,7 @@ def test_agent_extra_volumes_for_other_agents(tmp_path: Path) -> None:
         "junie",
         "cursor",
         "warp",
+        "goose",
     ):
         assert run_cmd._agent_extra_volumes(agent, config_dir) == []
 
@@ -929,6 +930,56 @@ def test_warp_launch_preserves_state_and_forwards_arguments(
     # The image's baked-in build must not be shadowed by a self-update staged
     # on the persisted mount.
     assert stub.run_kwargs["env"]["WARP_TUI_DISABLE_AUTOUPDATE"] == "1"
+
+
+@pytest.mark.parametrize("invocation", [["run", "goose"], ["go"]])
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_goose_launch_preserves_state_and_forwards_arguments(
+    monkeypatch,
+    _tmp_config_root,
+    invocation,
+    ikwid,
+) -> None:
+    """Both entry points launch goose with persisted HOME, file-backed keys and intact args."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("goose", None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            *invocation,
+            "-w",
+            str(workspace),
+            "--detach",
+            *(["--ikwid"] if ikwid else []),
+            "--",
+            "session",
+            "--resume",
+            "--session-id",
+            "20261226_3",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert stub.run_kwargs is not None
+    # Goose has no auto-approve flag, so --ikwid adds nothing.
+    assert stub.run_kwargs["command"] == [
+        "goose",
+        "session",
+        "--resume",
+        "--session-id",
+        "20261226_3",
+    ]
+    if ikwid:
+        assert "IKWID mode not supported for agent 'goose'" in result.output
+    assert stub.run_kwargs["config_mount_path"] == "/config"
+    assert Path(stub.run_kwargs["config_dir"]) == _tmp_config_root / "config" / "agents" / "goose"
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    # Provider API keys must go to secrets.yaml on the mount, not a keyring.
+    assert stub.run_kwargs["env"]["GOOSE_DISABLE_KEYRING"] == "1"
 
 
 def test_warp_acp_is_rejected(monkeypatch, _tmp_config_root) -> None:
@@ -3675,6 +3726,7 @@ def test_acp_hermes_maps_host_user_onto_runtime_user_on_rootless_podman(
         ("hermes", ["hermes-acp"]),
         ("cline", ["cline", "--acp"]),
         ("cursor", ["cursor-agent", "acp"]),
+        ("goose", ["goose", "acp"]),
     ],
 )
 def test_acp_uses_acp_command_and_stdio_container(monkeypatch, _acp_env, agent, command) -> None:
@@ -4230,6 +4282,13 @@ def test_warp_skill_paths_use_shared_agents_dir() -> None:
     from vibepod.commands.run import _agent_skill_paths
 
     assert _agent_skill_paths("warp") == ["/config/.agents/skills"]
+
+
+def test_goose_skill_paths_use_shared_agents_dir() -> None:
+    """Goose reads ~/.agents/skills, and the image sets HOME to /config."""
+    from vibepod.commands.run import _agent_skill_paths
+
+    assert _agent_skill_paths("goose") == ["/config/.agents/skills"]
 
 
 def test_hermes_skill_paths_use_shared_agents_dir() -> None:

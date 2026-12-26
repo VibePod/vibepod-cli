@@ -148,6 +148,15 @@ _HINT_PATTERNS: dict[str, tuple[tuple[re.Pattern[str], Callable[[re.Match[str]],
             _with_id("--resume"),
         ),
     ),
+    # Goose prints no resume command. An interactive session that ends cleanly
+    # prints "● session closed · <id>" (crates/goose-cli/src/session/mod.rs),
+    # and `goose session --resume --session-id <id>` reopens that session.
+    "goose": (
+        (
+            re.compile(rf"●[ \t]+session closed[ \t]+·[ \t]+({_TOKEN})"),
+            _with_id("session --resume --session-id"),
+        ),
+    ),
     # Hermes prints both forms on exit (hermes_cli/cli.py):
     #   hermes --resume <session_id>
     #   hermes -c "<session title>"

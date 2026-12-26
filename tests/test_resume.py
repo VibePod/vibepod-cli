@@ -123,6 +123,32 @@ def test_warp_hint_ignores_binary_inside_paths() -> None:
     assert build_resume_hint("warp", "vp run warp -- --resume abc\n") is None
 
 
+def test_detects_goose_session_closed_line() -> None:
+    """Goose prints only the closed session's ID, under a red dot and dimmed."""
+    output = (
+        "\x1b[2m( O)> goodbye\x1b[0m\r\n"
+        "\r\n  \x1b[31m●\x1b[0m \x1b[2msession closed · 20261226_3\x1b[0m\r\n"
+    )
+    assert (
+        build_resume_hint("goose", output)
+        == "vp run goose -- session --resume --session-id 20261226_3"
+    )
+
+
+def test_goose_hint_takes_the_last_closed_session() -> None:
+    output = "● session closed · 20261226_1\n● session closed · my-run_2\n"
+    hint = build_resume_hint("goose", output)
+    assert hint == "vp run goose -- session --resume --session-id my-run_2"
+
+
+def test_goose_hint_needs_the_closing_line() -> None:
+    # The start banner shows the ID too, but a session that has not ended
+    # cleanly prints no closing line and gets no hint.
+    banner = "  __( O)> ● new session · openai gpt-5\n \\____)    20261226_3 · /workspace\n"
+    assert build_resume_hint("goose", banner) is None
+    assert build_resume_hint("goose", "the session closed · early\n") is None
+
+
 def test_detects_freebuff_continue_hint() -> None:
     output = "freebuff --continue conv-42\n"
     assert build_resume_hint("freebuff", output) == "vp run freebuff -- --continue conv-42"

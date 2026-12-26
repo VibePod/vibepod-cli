@@ -134,6 +134,7 @@ def test_headless_prefix_set_for_supported_agents() -> None:
     assert AGENT_SPECS["cline"].headless_prefix == ["--act"]
     assert AGENT_SPECS["junie"].headless_prefix == ["--task"]
     assert AGENT_SPECS["cursor"].headless_prefix == ["--trust", "-p"]
+    assert AGENT_SPECS["goose"].headless_prefix == ["run", "-t"]
 
 
 def test_headless_prefix_none_for_unsupported_agents() -> None:
@@ -607,6 +608,45 @@ def test_task_create_cursor_trusts_workspace_and_keeps_prompt_intact(
     ]
     assert stub.run_kwargs["env"]["HOME"] == "/config"
     assert stub.run_kwargs["env"]["NODE_USE_ENV_PROXY"] == "1"
+
+
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_task_create_goose_runs_text_prompt_with_options_after_it(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    ikwid,
+) -> None:
+    """`goose run -t <prompt>`: the prompt is -t's value, passthrough args follow.
+
+    Goose has no auto-approve flag, so --ikwid only warns; its default
+    GOOSE_MODE already runs tools without asking.
+    """
+    stub = _CapturingDockerManager()
+    warnings: list[str] = []
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setattr(task_cmd, "warning", lambda msg: warnings.append(msg))
+
+    task_cmd.task_create(
+        agent="goose",
+        prompt="fix the tests",
+        workspace=tmp_path,
+        ikwid=ikwid,
+        passthrough_args=["--max-turns", "20"],
+    )
+
+    assert stub.run_kwargs["command"] == [
+        "goose",
+        "run",
+        "-t",
+        "fix the tests",
+        "--max-turns",
+        "20",
+    ]
+    assert any("--ikwid has no effect for agent 'goose'" in w for w in warnings) is ikwid
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    assert stub.run_kwargs["env"]["GOOSE_DISABLE_KEYRING"] == "1"
 
 
 def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(
