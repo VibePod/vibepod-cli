@@ -31,7 +31,13 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.background import start_vp_helper
 from vibepod.core.config import get_config, get_config_root
-from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
+from vibepod.core.docker import (
+    DockerClientError,
+    DockerManager,
+    NotFound,
+    _is_latest_tag,
+    bind_mode,
+)
 from vibepod.core.git_guard import disarm_after_exit, git_guard_mounts, start_redirect_watcher
 from vibepod.core.herdr import (
     PANE_LABEL,
@@ -281,13 +287,37 @@ def task_watch_timeout(
     _enforce_task_timeout(task_id, timeout_seconds)
 
 
+def _container_exited(container_id: str) -> bool:
+    """Wait while the container runs; True once it has exited or is gone.
+
+    False for one that has not started yet, which a wait does not wait for. Raises when the
+    daemon cannot say.
+    """
+    try:
+        container = DockerManager().get_container(container_id)
+    except DockerClientError as exc:
+        if isinstance(exc.__cause__, NotFound):
+            return True
+        raise
+    try:
+        container.wait()
+        container.reload()
+    except NotFound:  # removed once it exited
+        return True
+    return container.status in {"exited", "dead"}
+
+
 @app.command("_disarm-git", hidden=True)
 def task_disarm_git(
     container_id: Annotated[str, typer.Argument(help="Container to wait for")],
     workspace: Annotated[Path, typer.Argument(help="Workspace to disarm")],
+    known: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Git directories found at launch"),
+    ] = None,
 ) -> None:
-    """Internal helper launched with each task and detached run in a protected workspace."""
-    disarm_after_exit(lambda: DockerManager().get_container(container_id), workspace)
+    """Internal helper launched with each protected container, for as long as it runs."""
+    disarm_after_exit(lambda: _container_exited(container_id), workspace, known or [])
 
 
 @app.command(
@@ -816,12 +846,14 @@ def launch_task(
     )
     extra_volumes.extend(herdr_volumes)
     extra_volumes.extend(extra_mounts or [])
+    git_dirs: list[Path] = []
     try:
         git_mounts = git_guard_mounts(
             workspace_path,
             ["/workspace"],
             existing=[target for _, target, _ in extra_mounts or []],
             volumes=custom_volumes,
+            found=git_dirs,
         )
         extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
@@ -947,6 +979,10 @@ def launch_task(
             if proxy_policy_id is not None:
                 remove_container_policy(config, proxy_policy_id)
             raise
+        if git_mounts:
+            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit,
+            # also when the launch fails from here on.
+            start_redirect_watcher(container.id, workspace_path, git_dirs)
 
         container.reload()
         if container.status not in {"running", "created"}:
@@ -1010,9 +1046,6 @@ def launch_task(
             except Exception as cleanup_exc:
                 warning(f"Container {container.name} may be orphaned: {cleanup_exc}")
             raise typer.Exit(1) from exc
-        if git_mounts:
-            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit.
-            start_redirect_watcher(container.id, workspace_path)
     except BaseException:
         # A failed launch has no task lifecycle to clear its host-side report.
         # Include interruption and keep reports only once the task is persisted.

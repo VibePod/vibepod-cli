@@ -33,7 +33,7 @@ from vibepod.core.docker import DockerClientError, DockerManager
 def _allow_all_dirs(monkeypatch):
     """Patch is_dir_allowed to return True so permission prompts don't break unrelated tests."""
     monkeypatch.setattr(run_cmd, "is_dir_allowed", lambda p: True)
-    monkeypatch.setattr(run_cmd, "start_redirect_watcher", lambda container_id, workspace: None)
+    monkeypatch.setattr(run_cmd, "start_redirect_watcher", lambda *args: None)
 
 
 def test_docker_module_imports_without_posix_tty_modules(
@@ -4751,30 +4751,69 @@ def test_acp_with_workspace_system_path_adds_no_duplicate_mount(monkeypatch, _ac
     assert all(bind != str(_acp_env) for _, bind, _ in captured["extra_volumes"])
 
 
-@pytest.mark.parametrize("protected", [True, False])
-def test_a_detached_run_disarms_git_redirects_when_it_exits(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    protected: bool,
-) -> None:
-    """Nothing waits for a detached run, so a watcher takes out the `commondir` it leaves."""
-    stub = _StubDockerManager()
-    started: list[tuple[str, Path]] = []
-    monkeypatch.setattr(run_cmd, "get_config", _make_config)
-    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
-    monkeypatch.setattr(
-        run_cmd,
-        "git_guard_mounts",
-        lambda workspace, targets, volumes=(): (
-            [("/ws/.git/config", "/workspace/.git/config", "ro")] if protected else []
-        ),
-    )
+def _protect(monkeypatch, protected: bool = True) -> list[tuple[str, Path, list[Path]]]:
+    """Pretend the workspace has git metadata to protect; returns the watchers started."""
+    started: list[tuple[str, Path, list[Path]]] = []
+
+    def mounts(workspace, targets, volumes=(), found=None):
+        if not protected:
+            return []
+        if found is not None:
+            found.append(workspace / ".git")
+        return [(str(workspace / ".git/config"), "/workspace/.git/config", "ro")]
+
+    monkeypatch.setattr(run_cmd, "git_guard_mounts", mounts)
     monkeypatch.setattr(
         run_cmd,
         "start_redirect_watcher",
-        lambda container_id, workspace: started.append((container_id, workspace)),
+        lambda container_id, workspace, known=(): started.append(
+            (container_id, workspace, list(known)),
+        ),
+    )
+    return started
+
+
+@pytest.mark.parametrize("detach", [True, False])
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_run_disarms_git_redirects_when_it_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    protected: bool,
+    detach: bool,
+) -> None:
+    """A watcher takes out the `commondir` a run leaves, whether `vp` waits for it or not."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    started = _protect(monkeypatch, protected)
+    restored: list[tuple[Path, list[Path]]] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "restore_git_redirects",
+        lambda workspace, known=(): restored.append((workspace, list(known))),
     )
 
-    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=detach)
 
-    assert started == ([("abc123", tmp_path.resolve())] if protected else [])
+    workspace = tmp_path.resolve()
+    assert started == ([("abc123", workspace, [workspace / ".git"])] if protected else [])
+    # An attached run also disarms as it ends, with the git directories found at launch.
+    expected = [(workspace, [workspace / ".git"] if protected else [])]
+    assert restored == ([] if detach else expected)
+
+
+def test_the_watcher_starts_before_a_container_that_exits_at_once_stops_the_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An init command can plant a `commondir` and exit before `vp` attaches."""
+    stub = _StubDockerManager()
+    type(stub._container).status = "exited"
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    started = _protect(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert [container_id for container_id, _, _ in started] == ["abc123"]

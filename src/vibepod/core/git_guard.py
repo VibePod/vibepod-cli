@@ -28,7 +28,6 @@ import subprocess
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
 
 from vibepod.core.background import start_vp_helper
 from vibepod.core.config import _load_yaml, get_global_config_path
@@ -45,9 +44,10 @@ _LINK_FILES = ("commondir", "gitdir")
 # ``extensions.worktreeConfig`` is set.
 _WORKTREE_CONFIG = "config.worktree"
 _REMOVED_SUFFIX = ".removed-by-vibepod"
-# How often a wait for a container that the daemon drops is tried again, and how long apart.
-_WAIT_ATTEMPTS = 12
-_WAIT_RETRY_SECONDS = 5.0
+# How long apart a wait for a container's exit is tried again when it ends without one: at
+# first, and at most.
+_WAIT_RETRY_FIRST = 1.0
+_WAIT_RETRY_MAX = 60.0
 # As deep as git follows includes before it gives up.
 _MAX_INCLUDE_DEPTH = 10
 # Git config files are small. A larger one stops the launch rather than being read in part,
@@ -499,13 +499,16 @@ def git_guard_mounts(
     existing: Iterable[str] = (),
     *,
     volumes: Iterable[tuple[str, str, str]] = (),
+    found: list[Path] | None = None,
 ) -> list[tuple[str, str, str]]:
     """The bind mounts that protect the git metadata of *workspace*.
 
     *targets* are the container paths the workspace is mounted at. Those that *existing* mount
     targets already protect, as in the clones of ``vp board work``, are left alone. *volumes*
-    are the user's own (source, target, mode) mounts. Raises ValueError for git metadata that
-    cannot be mounted safely, and for a writable volume that reaches it another way.
+    are the user's own (source, target, mode) mounts. The git directories protected are added
+    to *found*, for :func:`restore_git_redirects` after the run. Raises ValueError for git
+    metadata that cannot be mounted safely, and for a writable volume that reaches it another
+    way.
     """
     if not git_protected():
         return []
@@ -528,6 +531,8 @@ def git_guard_mounts(
         if root not in Path(os.path.normpath(path)).parents:
             raise ValueError(f"{path} is not in the workspace {workspace}")
     _refuse_writable_aliases(sources, volumes)
+    if found is not None:
+        found.extend(git_dirs)
     return [
         (str(path), f"{target}/{path.relative_to(workspace).as_posix()}", bind_mode(path, mode))
         for path, mode in sources
@@ -558,11 +563,13 @@ def _refuse_writable_aliases(
                 )
 
 
-def restore_git_redirects(workspace: Path) -> list[Path]:
+def restore_git_redirects(workspace: Path, known: Iterable[Path] = ()) -> list[Path]:
     """Disarms ``commondir`` files in the workspace's own git directories; returns them.
 
     Git writes that file for linked worktrees only, under ``.git/worktrees``. Directly in a git
-    directory it makes git on the host read the configuration of another one.
+    directory it makes git on the host read the configuration of another one. *known* are the
+    git directories found at launch: the agent can take a submodule out of the index, which
+    hides it from a new search, and leave its git directory where git on the host finds it.
     """
     if not git_protected():
         return []
@@ -571,17 +578,27 @@ def restore_git_redirects(workspace: Path) -> list[Path]:
         _git_dirs(workspace, git_dirs)
     except (OSError, ValueError) as exc:  # called after a run too, where it must not raise
         warning(f"Could not look for every redirect in {workspace / '.git'}: {exc}")
+    for git_dir in known:
+        if git_dir in git_dirs or workspace not in git_dir.parents:
+            continue
+        if not _crosses_link(workspace, git_dir):
+            git_dirs.append(git_dir)
     return _disarm_redirects(git_dirs)
 
 
-def start_redirect_watcher(container_id: str, workspace: Path) -> None:
+def start_redirect_watcher(
+    container_id: str,
+    workspace: Path,
+    known: Iterable[Path] = (),
+) -> None:
     """Disarm the redirects in *workspace* once the container has exited, from a process of its own.
 
-    For the containers ``vp`` does not wait for, tasks and detached runs: a ``commondir`` the
-    agent leaves behind would otherwise stay until the next launch.
+    Started for every protected container as soon as it exists, so that a launch that fails
+    later, or a session that loses its terminal, still ends with the redirects disarmed. *known*
+    are the git directories found at launch.
     """
     try:
-        start_vp_helper("task", "_disarm-git", container_id, str(workspace))
+        start_vp_helper("task", "_disarm-git", container_id, str(workspace), *map(str, known))
     except OSError as exc:
         warning(
             f"Could not watch {container_id[:12]} to disarm git redirects when it exits: {exc}. "
@@ -590,27 +607,31 @@ def start_redirect_watcher(container_id: str, workspace: Path) -> None:
 
 
 def disarm_after_exit(
-    get_container: Callable[[], Any],
+    wait_for_exit: Callable[[], bool],
     workspace: Path,
+    known: Iterable[Path] = (),
     *,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[Path]:
-    """Wait until the container that *get_container* looks up has exited, then disarm redirects.
+    """Disarm the redirects in *workspace* once the container has exited.
 
-    A container that is gone, or a daemon that cannot be reached, ends the wait at once, since
-    the agent no longer runs. A wait the daemon drops is tried again a few times.
+    *wait_for_exit* waits while the container runs and returns True once it has exited or is
+    gone. False, or an error such as a daemon that cannot be reached, leaves that open: the
+    redirects planted until then are disarmed, and the wait is tried again, a little later each
+    time and at most a minute apart, for as long as the container may still run.
     """
-    for _ in range(_WAIT_ATTEMPTS):
+    known = list(known)
+    delay = _WAIT_RETRY_FIRST
+    while True:
         try:
-            container = get_container()
-        except Exception:  # removed, as by `vp task rm`, or no daemon to ask
-            break
-        try:
-            container.wait()
-            break
-        except Exception:  # the daemon dropped the wait; the container may still run
-            sleep(_WAIT_RETRY_SECONDS)
-    return restore_git_redirects(workspace)
+            if wait_for_exit():
+                break
+        except Exception:  # the daemon dropped the wait or cannot be reached
+            pass
+        restore_git_redirects(workspace, known)
+        sleep(delay)
+        delay = min(delay * 2, _WAIT_RETRY_MAX)
+    return restore_git_redirects(workspace, known)
 
 
 def _disarm_redirects(git_dirs: list[Path]) -> list[Path]:

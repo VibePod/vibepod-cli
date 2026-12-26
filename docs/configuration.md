@@ -494,10 +494,10 @@ index, as `git status` does, with `git ls-files` and the repository's
 fsmonitor and hooks turned off. The agent can still create a `commondir` file
 in a git directory, which would send git on the host to a configuration of its
 choosing. VibePod renames such a file to `commondir.removed-by-vibepod` before
-each launch, with a warning, and when the agent's container exits: at the end
-of an attached `vp run`, or from a small background process for `vp task` and
-`vp run --detach`. While the agent runs,
-git on the host in that workspace can still be redirected. Commits, branches,
+each launch, with a warning, and when the agent's container exits: a small
+background process waits for each container from the moment it is created,
+for as long as it runs, and an attached `vp run` also does it as it ends. While
+the agent runs, git on the host in that workspace can still be redirected. Commits, branches,
 stashes, fetches and `git worktree add` work as usual. What changes for the
 agent:
 

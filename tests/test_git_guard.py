@@ -826,56 +826,80 @@ def test_a_redirect_planted_while_a_container_runs_is_disarmed_when_it_exits(rep
     """Tasks and detached runs: nothing in `vp` waits for them, a watcher does."""
     planted = repo / ".git" / "commondir"
 
-    class _Container:
-        def wait(self) -> dict[str, int]:
-            planted.write_text("../../elsewhere\n")  # the agent, before it exits
-            return {"StatusCode": 0}
+    def wait_for_exit() -> bool:
+        planted.write_text("../../elsewhere\n")  # the agent, before it exits
+        return True
 
-    assert git_guard.disarm_after_exit(_Container, repo, sleep=pytest.fail) == [planted]
+    assert git_guard.disarm_after_exit(wait_for_exit, repo, sleep=pytest.fail) == [planted]
     assert not planted.exists()
 
 
-def test_a_container_that_is_gone_is_not_waited_for(repo: Path) -> None:
+def test_the_watcher_waits_until_the_exit_is_established(repo: Path) -> None:
+    """A dropped wait, a daemon that cannot be reached or a container yet to start end nothing."""
     planted = repo / ".git" / "commondir"
-    planted.write_text("../../elsewhere\n")
+    outcomes: list[object] = [ConnectionError("restarting"), False, *[RuntimeError()] * 7, True]
+    disarmed: list[bool] = []
 
-    def gone() -> None:
-        raise RuntimeError("No such container")
+    def wait_for_exit() -> bool:
+        disarmed.append(not planted.exists())
+        planted.write_text("../../elsewhere\n")
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return bool(outcome)
 
-    assert git_guard.disarm_after_exit(gone, repo, sleep=pytest.fail) == [planted]
-
-
-def test_a_wait_the_daemon_drops_is_tried_again_but_not_forever(repo: Path) -> None:
-    waits: list[int] = []
     naps: list[float] = []
+    assert git_guard.disarm_after_exit(wait_for_exit, repo, sleep=naps.append) == [planted]
+    assert naps == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0]
+    # Each time the state is unknown, what the agent planted until then is taken out.
+    assert disarmed == [True] * 10
+    assert not planted.exists()
 
-    class _Container:
-        def __init__(self, fail_until: int) -> None:
-            self.fail_until = fail_until
 
-        def wait(self) -> None:
-            waits.append(1)
-            if len(waits) < self.fail_until:
-                raise ConnectionError("the daemon restarted")
+def test_a_submodule_taken_out_of_the_index_is_still_disarmed_after_the_run(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a", register=False)
+    found: list[Path] = []
+    git_guard.git_guard_mounts(repo, ["/workspace"], found=found)
+    assert embedded in found
+    # The agent, with the protected files left as they are:
+    _git(repo, "update-index", "--force-remove", "libs/a")
+    planted = embedded / "commondir"
+    planted.write_text("../../elsewhere\n")
+    assert git_guard.restore_git_redirects(repo) == []
 
-    git_guard.disarm_after_exit(lambda: _Container(3), repo, sleep=naps.append)
-    assert (len(waits), naps) == (3, [5.0, 5.0])
+    assert git_guard.restore_git_redirects(repo, found) == [planted]
 
-    waits.clear()
-    naps.clear()
-    git_guard.disarm_after_exit(lambda: _Container(1000), repo, sleep=naps.append)
-    assert len(waits) == len(naps) == git_guard._WAIT_ATTEMPTS
+
+def test_a_known_git_directory_outside_the_workspace_is_left_alone(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    other = tmp_path / "other" / ".git"
+    other.mkdir(parents=True)
+    (other / "commondir").write_text("../..\n")
+    (repo / "link").symlink_to(other.parent)
+
+    assert git_guard.restore_git_redirects(repo, [other, repo / "link" / ".git"]) == []
+    assert (other / "commondir").exists()
 
 
 def test_the_watcher_runs_on_its_own(repo: Path, monkeypatch) -> None:
     spawned: list[tuple[str, ...]] = []
     monkeypatch.setattr(git_guard, "start_vp_helper", lambda *args: spawned.append(args))
-    git_guard.start_redirect_watcher("cid123", repo)
-    assert spawned == [("task", "_disarm-git", "cid123", str(repo))]
+    git_guard.start_redirect_watcher("cid123", repo, [repo / ".git", repo / "libs/a/.git"])
+    assert spawned == [
+        ("task", "_disarm-git", "cid123", str(repo), str(repo / ".git"), str(repo / "libs/a/.git")),
+    ]
 
 
-def test_the_watcher_command_disarms_without_a_daemon(repo: Path, tmp_path: Path) -> None:
-    """The hidden command as the watcher runs it; with no engine to ask it disarms at once."""
+def test_the_watcher_command_disarms_without_a_daemon_and_keeps_watching(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """The hidden command as the watcher runs it; with no engine to ask it cannot know the end."""
     planted = repo / ".git" / "commondir"
     planted.write_text("../../elsewhere\n")
     src = Path(git_guard.__file__).resolve().parents[2]
@@ -885,17 +909,24 @@ def test_the_watcher_command_disarms_without_a_daemon(repo: Path, tmp_path: Path
         "DOCKER_HOST": f"unix://{tmp_path / 'no-engine.sock'}",
         "CONTAINER_HOST": f"unix://{tmp_path / 'no-engine.sock'}",
     }
-    result = subprocess.run(
-        [sys.executable, "-m", "vibepod.cli", "task", "_disarm-git", "cid123", str(repo)],
+    command = ["task", "_disarm-git", "cid123", str(repo), str(repo / ".git")]
+    watcher = subprocess.Popen(
+        [sys.executable, "-m", "vibepod.cli", *command],
         env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
-    assert result.returncode == 0, result.stderr
-    assert not planted.exists()
-    assert (repo / ".git" / "commondir.removed-by-vibepod").exists()
+    try:
+        for _ in range(600):
+            if not planted.exists() or watcher.poll() is not None:
+                break
+            threading.Event().wait(0.1)
+        assert watcher.poll() is None, watcher.stderr.read() if watcher.stderr else ""
+        assert not planted.exists()
+        assert (repo / ".git" / "commondir.removed-by-vibepod").exists()
+    finally:
+        watcher.kill()
+        watcher.wait()
 
 
 @pytest.mark.parametrize(

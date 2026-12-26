@@ -1185,8 +1185,14 @@ def run(
         (str(workspace_path), target, bind_mode(workspace_path))
         for target in system_workspace_mounts
     )
+    git_dirs: list[Path] = []
     try:
-        git_mounts = git_guard_mounts(workspace_path, workspace_targets, volumes=custom_volumes)
+        git_mounts = git_guard_mounts(
+            workspace_path,
+            workspace_targets,
+            volumes=custom_volumes,
+            found=git_dirs,
+        )
         extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
         error(f"Could not protect the workspace's git metadata: {exc}")
@@ -1337,6 +1343,10 @@ def run(
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
         raise
+    if git_mounts:
+        # Taken out at the end of an attached run too, but nothing waits for a detached one,
+        # and a launch can fail or lose its terminal before then.
+        start_redirect_watcher(container.id, workspace_path, git_dirs)
 
     container.reload()
     if container.status != "running" and not (acp and container.status == "created"):
@@ -1424,9 +1434,6 @@ def run(
                 _release_herdr_agent(selected_agent)
                 _clear_herdr_metadata(selected_agent)
             raise typer.Exit(1)
-        if git_mounts:
-            # Nothing waits for a detached run, so a `commondir` it plants is taken out on exit.
-            start_redirect_watcher(container.id, workspace_path)
         success(f"Started {container.name}")
         return
 
@@ -1492,7 +1499,7 @@ def run(
         raise
     finally:
         logger.close_session(exit_reason)
-        restore_git_redirects(workspace_path)
+        restore_git_redirects(workspace_path, git_dirs)
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
