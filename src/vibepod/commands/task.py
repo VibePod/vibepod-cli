@@ -38,7 +38,12 @@ from vibepod.core.docker import (
     _is_latest_tag,
     bind_mode,
 )
-from vibepod.core.git_guard import disarm_after_exit, git_guard_mounts, start_redirect_watcher
+from vibepod.core.git_guard import (
+    disarm_after_exit,
+    git_guard_mounts,
+    restore_git_redirects,
+    start_redirect_watcher,
+)
 from vibepod.core.herdr import (
     PANE_LABEL,
     apply_herdr_if_enabled,
@@ -982,7 +987,21 @@ def launch_task(
         if git_mounts:
             # Nothing here waits for the task, so a `commondir` it plants is taken out on exit,
             # also when the launch fails from here on.
-            start_redirect_watcher(container.id, workspace_path, git_dirs)
+            try:
+                start_redirect_watcher(container.id, workspace_path, git_dirs)
+            except OSError as exc:
+                error(
+                    "Could not start the process that disarms git redirects when the task "
+                    f"exits: {exc}. Removing the container.",
+                )
+                try:
+                    container.remove(force=True)
+                except Exception as cleanup_exc:
+                    warning(f"Container {container.name} may be orphaned: {cleanup_exc}")
+                restore_git_redirects(workspace_path, git_dirs)
+                if proxy_policy_id is not None:
+                    remove_container_policy(config, proxy_policy_id)
+                raise typer.Exit(1) from exc
 
         container.reload()
         if container.status not in {"running", "created"}:

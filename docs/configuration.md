@@ -496,8 +496,10 @@ in a git directory, which would send git on the host to a configuration of its
 choosing. VibePod renames such a file to `commondir.removed-by-vibepod` before
 each launch, with a warning, and when the agent's container exits: a small
 background process waits for each container from the moment it is created,
-for as long as it runs, and an attached `vp run` also does it as it ends. While
-the agent runs, git on the host in that workspace can still be redirected. Commits, branches,
+for as long as it runs, and an attached `vp run` also does it as it ends. If
+that process cannot be started, VibePod removes the container and the launch
+fails. While the agent runs, git on the host in that workspace can still be
+redirected. Commits, branches,
 stashes, fetches and `git worktree add` work as usual. What changes for the
 agent:
 

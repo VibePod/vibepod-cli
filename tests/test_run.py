@@ -4802,6 +4802,36 @@ def test_a_run_disarms_git_redirects_when_it_exits(
     assert restored == ([] if detach else expected)
 
 
+def test_a_container_without_its_watcher_is_removed_and_disarmed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Nothing would disarm what it plants, so the agent must not run."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    _protect(monkeypatch)
+
+    def no_watcher(container_id, workspace, known=()):
+        raise OSError("Resource temporarily unavailable")
+
+    removed: list[object] = []
+    restored: list[list[Path]] = []
+    monkeypatch.setattr(run_cmd, "start_redirect_watcher", no_watcher)
+    monkeypatch.setattr(run_cmd, "_remove_container_quietly", removed.append)
+    monkeypatch.setattr(
+        run_cmd,
+        "restore_git_redirects",
+        lambda workspace, known=(): restored.append(list(known)),
+    )
+
+    with pytest.raises(typer.Exit):
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert removed == [stub._container]
+    assert restored == [[tmp_path.resolve() / ".git"]]
+
+
 def test_the_watcher_starts_before_a_container_that_exits_at_once_stops_the_launch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

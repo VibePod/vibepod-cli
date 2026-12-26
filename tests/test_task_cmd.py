@@ -833,6 +833,41 @@ def test_the_watcher_starts_with_the_container_before_the_launch_can_fail(
     assert [container_id for container_id, _, _ in started] == ["cid123456789012"]
 
 
+def test_a_task_without_its_watcher_is_removed_and_disarmed(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    removed: list[bool] = []
+
+    class _Manager(_CapturingDockerManager):
+        def run_agent(self, **kwargs):
+            container = super().run_agent(**kwargs)
+            type(container).remove = lambda self, force=False: removed.append(force)
+            return container
+
+    def no_watcher(container_id, workspace, known=()):
+        raise OSError("Resource temporarily unavailable")
+
+    restored: list[list[Path]] = []
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    _protect(monkeypatch)
+    monkeypatch.setattr(task_cmd, "start_redirect_watcher", no_watcher)
+    monkeypatch.setattr(
+        task_cmd,
+        "restore_git_redirects",
+        lambda workspace, known=(): restored.append(list(known)),
+    )
+
+    with pytest.raises(typer.Exit):
+        task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert removed == [True]
+    assert restored == [[tmp_path.resolve() / ".git"]]
+    assert tmp_task_store.list() == []
+
+
 class _WatchedContainer:
     def __init__(self, statuses: list[str], *, gone_on: str = "") -> None:
         self.statuses = statuses

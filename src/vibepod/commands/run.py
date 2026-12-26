@@ -1346,7 +1346,21 @@ def run(
     if git_mounts:
         # Taken out at the end of an attached run too, but nothing waits for a detached one,
         # and a launch can fail or lose its terminal before then.
-        start_redirect_watcher(container.id, workspace_path, git_dirs)
+        try:
+            start_redirect_watcher(container.id, workspace_path, git_dirs)
+        except OSError as exc:
+            error(
+                "Could not start the process that disarms git redirects when the agent exits: "
+                f"{exc}. Removing the container.",
+            )
+            _remove_container_quietly(container)
+            restore_git_redirects(workspace_path, git_dirs)
+            if proxy_policy_id is not None:
+                remove_container_policy(config, proxy_policy_id)
+            if herdr_pane:
+                _release_herdr_agent(selected_agent)
+                _clear_herdr_metadata(selected_agent)
+            raise typer.Exit(1) from exc
 
     container.reload()
     if container.status != "running" and not (acp and container.status == "created"):

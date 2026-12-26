@@ -643,15 +643,10 @@ def start_redirect_watcher(
 
     Started for every protected container as soon as it exists, so that a launch that fails
     later, or a session that loses its terminal, still ends with the redirects disarmed. *known*
-    are the git directories found at launch.
+    are the git directories found at launch. Raises OSError when the process cannot start; the
+    container must not run then, as nothing would disarm what it plants.
     """
-    try:
-        start_vp_helper("task", "_disarm-git", container_id, str(workspace), *map(str, known))
-    except OSError as exc:
-        warning(
-            f"Could not watch {container_id[:12]} to disarm git redirects when it exits: {exc}. "
-            "The next launch in this workspace does it.",
-        )
+    start_vp_helper("task", "_disarm-git", container_id, str(workspace), *map(str, known))
 
 
 def disarm_after_exit(
