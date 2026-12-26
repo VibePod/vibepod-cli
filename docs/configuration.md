@@ -387,6 +387,45 @@ For a one-off override, `vp run` (and the agent alias commands) accept a repeata
 vp run claude -p 127.0.0.1:3090:3081 -p 6000:6000/udp
 ```
 
+## Hidden secret files
+
+`.env` and `.env.*` files in the workspace appear empty in the container, so a
+prompt injection cannot read the keys in them. The files on your machine do not
+change, and `vp` names the ones it hides at each launch. Templates such as
+`.env.example` stay readable, and so do files that are the same in git. If git
+tracks a file and yours differs, the agent gets git's version.
+
+If the agent needs a value, pass just that one with `-e KEY=value`. To choose
+other files, list name patterns in the **global** config; the list replaces the
+default one:
+
+```yaml
+shadow:
+  - .env
+  - .env.*
+  - .npmrc
+  - "*.pem"
+```
+
+`shadow: false` hides nothing, and `VP_SHADOW=false` does that for one launch, for
+example when the agent runs an app that reads its `.env`. In
+`.vibepod/config.yaml` the setting is ignored, since agents can write that
+file. The search covers the workspace five levels deep, without `node_modules`
+and virtual environments, and happens at launch: files that appear later are not
+hidden.
+
+!!! warning "Edit hidden files between sessions, not during one"
+    Many editors, such as vim and the JetBrains IDEs, save by putting a new file
+    in place of the old one, and so does `sed -i`. The cover is gone then, and a
+    running agent can read the new file. When an attached session ends, `vp`
+    names the files this happened to.
+
+An agent can move the directory around a hidden file, or make it unreadable. `vp`
+therefore remembers which files it has hidden, in `shadow/hidden.json` in the
+config directory. If one of them is gone from its place, it looks for it in the
+whole workspace, `node_modules` included. If it does not find the file and there
+are directories it cannot read, it hides those as a whole and says so.
+
 ## Mounting volumes
 
 Custom volumes expose extra host files or persistent caches to an agent. Set `agents.<agent>.volumes` in the global config (`~/.config/vibepod/config.yaml`) or the project's `.vibepod/config.yaml`. The list applies to both `vp run` and `vp task` containers for that agent. A project-level list replaces the global list; `volumes: []` clears it for a project.
