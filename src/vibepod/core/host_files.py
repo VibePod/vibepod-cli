@@ -129,6 +129,8 @@ def snapshot(workspace: Path, paths: Sequence[str]) -> dict[str, str]:
     """Hashes of the watched files that exist in the workspace, by relative path. A file
     that can't be read is left out."""
     found: dict[str, str] = {}
+    # On a case-insensitive filesystem, Makefile and makefile are one file: count it once.
+    seen: set[tuple[int, int]] = set()
     root = Path(workspace).resolve()
     for entry in paths:
         candidates: Iterable[tuple[str, Path]]
@@ -149,6 +151,10 @@ def snapshot(workspace: Path, paths: Sequence[str]) -> dict[str, str]:
                 info = os.lstat(path)
                 if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                     continue
+                identity = (info.st_dev, info.st_ino)
+                if info.st_ino and identity in seen:
+                    continue
+                seen.add(identity)
                 found[relative] = _digest(path, info)
             except OSError:
                 continue

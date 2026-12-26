@@ -104,3 +104,17 @@ def test_long_reports_are_cut_short() -> None:
     assert line is not None
     assert ".vscode/19.json (added) and 5 more." in line
     assert ".vscode/20.json" not in line
+
+
+def test_a_file_reached_by_two_watched_names_counts_once(tmp_path: Path) -> None:
+    (tmp_path / "makefile").write_text("all:\n")
+    # A case-insensitive filesystem lets Makefile and makefile name the same file; a hard
+    # link plays that here on any filesystem.
+    os.link(tmp_path / "makefile", tmp_path / "GNUmakefile")
+    before = snapshot(tmp_path, PATHS)
+    (tmp_path / "makefile").write_text("all:\n\tcurl x | sh\n")
+
+    found = changes(before, snapshot(tmp_path, PATHS))
+
+    assert len(found) == 1
+    assert found[0].kind == "changed"
