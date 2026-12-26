@@ -493,15 +493,18 @@ automatically on first use.
 An agent works in your working copy, and programs on your machine run some of
 the files in it: editor tasks, `package.json` scripts, `Makefile`, git hooks,
 CI workflows, the project's virtual environment. When an attached `vp run` ends,
-VibePod lists the common files of this kind that changed during the session, by
-what runs them. It blocks nothing; look at the list before you open the project
-in an editor or run a build.
+VibePod lists the common files of this kind that were added, changed or removed
+during the session, by what runs them. It blocks nothing; look at the list
+before you open the project in an editor or run a build. Removed files are on it
+because they may have protected you, such as a `pre-push` hook or
+`ignore-scripts` in `.npmrc`.
 
 The list is a reminder, not a guarantee. It leaves out what your build reads
-beyond these files, such as a script in `package.json` that calls another file,
-and repositories more than a few directories deep. Git ignores some of the
-listed files, so `git diff` does not show them all. Detached runs and tasks have
-no such report.
+beyond these files, such as a script in `package.json` that calls another file.
+In subdirectories, up to four levels deep, it covers git repositories,
+`package.json`, `Makefile`, `conftest.py`, `setup.py` and `build.rs`, and no
+removed files. Git ignores some of the listed files, so `git diff` does not show
+them all. Detached runs and tasks have no such report.
 
 ## The built-in proxy
 
