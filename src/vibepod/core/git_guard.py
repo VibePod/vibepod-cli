@@ -634,21 +634,41 @@ def disarm_after_exit(
     return restore_git_redirects(workspace, known)
 
 
+def _set_aside(planted: Path) -> str | None:
+    """Rename *planted* out of git's way; the new name, or None when it had to be removed.
+
+    The agent can take the usual name first, as a directory for example, so the next free one
+    is used, and when none is free the file goes.
+    """
+    base = planted.name + _REMOVED_SUFFIX
+    for n in range(100):
+        aside = planted.with_name(f"{base}.{n}" if n else base)
+        if os.path.lexists(aside):
+            continue
+        try:
+            os.rename(planted, aside)
+        except OSError:
+            continue  # taken in the meantime
+        return aside.name
+    os.unlink(planted)
+    return None
+
+
 def _disarm_redirects(git_dirs: list[Path]) -> list[Path]:
     found = []
     for git_dir in git_dirs:
         planted = git_dir / "commondir"
         if not os.path.lexists(planted):
             continue
-        aside = planted.with_name(planted.name + _REMOVED_SUFFIX)
         try:
-            os.replace(planted, aside)
+            aside = _set_aside(planted)
         except OSError as exc:
             warning(f"{planted} sends git on this host to other settings; remove it: {exc}")
             continue
+        done = f"Renamed it to {aside}; look at it" if aside else "Removed it; check the repository"
         warning(
             f"{planted} would send git on this host to a configuration an agent can write. "
-            f"Renamed it to {aside.name}; look at it before you run git here.",
+            f"{done} before you run git here.",
         )
         found.append(planted)
     return found

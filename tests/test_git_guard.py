@@ -822,6 +822,28 @@ def test_a_redirect_in_a_submodule_git_cannot_read_is_disarmed_too(
     assert git_guard.restore_git_redirects(repo) == [planted]
 
 
+@pytest.mark.parametrize("blocker", ["directory", "files"])
+def test_a_redirect_is_disarmed_even_when_the_agent_took_the_name_it_is_renamed_to(
+    repo: Path,
+    blocker: str,
+) -> None:
+    git_dir = repo / ".git"
+    planted = git_dir / "commondir"
+    planted.write_text("../../elsewhere\n")
+    if blocker == "directory":
+        (git_dir / "commondir.removed-by-vibepod").mkdir()
+    else:
+        (git_dir / "commondir.removed-by-vibepod").mkdir()
+        for n in range(1, 100):
+            (git_dir / f"commondir.removed-by-vibepod.{n}").mkdir()
+
+    assert git_guard.restore_git_redirects(repo) == [planted]
+
+    assert not os.path.lexists(planted)
+    if blocker == "directory":
+        assert (git_dir / "commondir.removed-by-vibepod.1").read_text() == "../../elsewhere\n"
+
+
 def test_a_redirect_planted_while_a_container_runs_is_disarmed_when_it_exits(repo: Path) -> None:
     """Tasks and detached runs: nothing in `vp` waits for them, a watcher does."""
     planted = repo / ".git" / "commondir"
