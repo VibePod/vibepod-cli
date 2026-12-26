@@ -248,6 +248,40 @@ def test_submodule_pointers_are_protected_without_a_working_tree_setting(
     assert modes["/workspace/libs/a/vendor/b"] == "rw"
 
 
+def test_a_submodule_checked_out_as_a_linked_worktree_keeps_its_commondir(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Git writes that `commondir`, and the worktree needs it; only a planted one goes."""
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    _git(repo / "libs" / "a", "worktree", "add", "--quiet", "../b", "-b", "side")
+    _git(repo, "add", "libs/b")
+    _git(repo, "commit", "--quiet", "-m", "add libs/b")
+    entry = repo / ".git" / "modules" / "libs" / "a" / "worktrees" / "b"
+    commondir = (entry / "commondir").read_text()
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert (entry / "commondir").read_text() == commondir
+    assert modes["/workspace/libs/b/.git"] == "ro"
+    assert modes["/workspace/.git/modules/libs/a/worktrees/b/commondir"] == "ro"
+    _git(repo / "libs" / "b", "status")
+
+
+def test_a_commondir_that_leads_elsewhere_from_a_linked_worktree_is_disarmed(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    _git(repo / "libs" / "a", "worktree", "add", "--quiet", "../b", "-b", "side")
+    _git(repo, "add", "libs/b")
+    _git(repo, "commit", "--quiet", "-m", "add libs/b")
+    planted = repo / ".git" / "modules" / "libs" / "a" / "worktrees" / "b" / "commondir"
+    planted.write_text("../../../../../../elsewhere\n")
+
+    assert git_guard.restore_git_redirects(repo) == [planted]
+
+
 def test_submodule_pointers_of_a_linked_worktree_are_protected(
     repo: Path,
     tmp_path: Path,

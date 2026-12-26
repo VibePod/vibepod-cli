@@ -238,6 +238,16 @@ def _common_dir(git_dir: Path) -> Path:
     return Path(os.path.realpath(git_dir / value)) if value else git_dir
 
 
+def _worktree_entry(git_dir: Path) -> bool:
+    """True for the git directory of a linked worktree, as ``git worktree add`` writes it.
+
+    It lies in the ``worktrees`` directory of the repository it belongs to, and its
+    ``commondir`` leads back to that repository, which is all git ever writes there.
+    """
+    value = next(iter((_read_text(git_dir / "commondir") or "").splitlines()), "")
+    return git_dir.parent.name == "worktrees" and value == "../.."
+
+
 def _working_tree(git_dir: Path) -> Path | None:
     """Where the submodule with the git directory *git_dir* is checked out."""
     value = _config_value(git_dir / "config", "core", "worktree")
@@ -397,7 +407,10 @@ def _git_dirs(
             continue
         walked.add(key)
         inside = workspace in git_dir.parents
-        for link in _gitlinks(git_dir, tree, own_common_dir=inside):
+        # A submodule can be a linked worktree of another one. Its commondir is git's own then,
+        # and leads to a repository protected here too.
+        shared = _worktree_entry(git_dir) and _identity(git_dir.parent.parent) in seen
+        for link in _gitlinks(git_dir, tree, own_common_dir=inside and not shared):
             embedded = link / ".git"
             crosses = _crosses_link(workspace, embedded)
             if embedded.is_dir():
@@ -715,9 +728,13 @@ def _set_aside(planted: Path) -> str | None:
 
 def _disarm_redirects(git_dirs: list[Path]) -> list[Path]:
     found = []
+    # The linked worktrees of these repositories need theirs, and get it read-only.
+    repositories = {_identity(git_dir) for git_dir in git_dirs} - {None}
     for git_dir in git_dirs:
         planted = git_dir / "commondir"
         if not os.path.lexists(planted):
+            continue
+        if _worktree_entry(git_dir) and _identity(git_dir.parent.parent) in repositories:
             continue
         try:
             aside = _set_aside(planted)
