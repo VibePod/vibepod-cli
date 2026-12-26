@@ -324,12 +324,25 @@ def _crosses_link(workspace: Path, path: Path) -> bool:
     return any(workspace in part.parents and part.is_symlink() for part in [path, *path.parents])
 
 
-def _git_dirs(workspace: Path, found: list[Path]) -> list[Path]:
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _git_dirs(
+    workspace: Path,
+    found: list[Path],
+    pointers: list[Path] | None = None,
+) -> list[Path]:
     """Add the git directories in the workspace that git on the host may use to *found*.
 
     The workspace's own and its absorbed submodules', and those of submodules that keep theirs
     in their working tree, nested ones included. A submodule reached through a symlink is left
-    out: what the link points to is either outside the workspace or the agent's own work.
+    out: what the link points to is either outside the workspace or the agent's own work. The
+    ``.git`` files of the submodules that an index lists are added to *pointers*.
 
     Asking git where the submodules are can fail, and the agent can make it fail. *found* then
     holds every git directory seen until then, each repository's own among them, so that their
@@ -344,43 +357,73 @@ def _git_dirs(workspace: Path, found: list[Path]) -> list[Path]:
         top = outside
     else:
         return found
+    # The agent can write git directories whose working tree leads back to one already seen,
+    # under another name too, so each is collected once and its index read once.
     seen: set[tuple[int, int]] = set()
-    pending = [(top, workspace)]
-    while pending:
-        root, root_tree = pending.pop(0)
-        repositories = []
+    walked: set[tuple[int, int]] = set()
+    # Where the index of a superproject checks a git directory out. Git goes there from the
+    # superproject whether or not the submodule's config names it in core.worktree.
+    trees: dict[tuple[int, int], Path] = {}
+    pending: list[Path] = []
+
+    def collect(root: Path) -> None:
         for git_dir in _repository_dirs(root):
-            # The agent can write git directories whose working tree leads back to one already
-            # seen, under another name too.
-            try:
-                status = git_dir.stat()
-            except OSError:
+            key = _identity(git_dir)
+            if key is None or key in seen:
                 continue
-            if (status.st_dev, status.st_ino) in seen:
-                continue
-            seen.add((status.st_dev, status.st_ino))
-            inside = workspace in git_dir.parents
-            if inside:
+            seen.add(key)
+            if workspace in git_dir.parents:
                 found.append(git_dir)
-            repositories.append((git_dir, inside))
-        for git_dir, inside in repositories:
-            tree = root_tree if git_dir == root else _working_tree(git_dir)
-            if tree is None or not (tree == workspace or workspace in tree.parents):
+            pending.append(git_dir)
+
+    if (top_key := _identity(top)) is not None:
+        trees[top_key] = workspace
+    collect(top)
+    while pending:
+        git_dir = pending.pop(0)
+        key = _identity(git_dir)
+        if key is None or key in walked:
+            continue
+        tree = trees.get(key) or _working_tree(git_dir)
+        if tree is None or not (tree == workspace or workspace in tree.parents):
+            continue
+        # A planted config link stops the launch below, with a clearer message than git's.
+        if not (git_dir / "HEAD").is_file() or (git_dir / "config").is_symlink():
+            continue
+        if not tree.is_dir():
+            continue
+        walked.add(key)
+        inside = workspace in git_dir.parents
+        for link in _gitlinks(git_dir, tree, own_common_dir=inside):
+            embedded = link / ".git"
+            crosses = _crosses_link(workspace, embedded)
+            if embedded.is_dir():
+                if crosses:
+                    continue
+                target: Path | None = embedded
+            elif os.path.lexists(embedded):
+                if pointers is not None:
+                    pointers.append(embedded)  # a link on the way stops the launch there
+                target = None if crosses else _gitfile_target(embedded)
+            else:
                 continue
-            # A planted config link stops the launch below, with a clearer message than git's.
-            if not (git_dir / "HEAD").is_file() or (git_dir / "config").is_symlink():
+            if target is None or (target_key := _identity(target)) is None:
                 continue
-            if not tree.is_dir():
-                continue
-            for link in _gitlinks(git_dir, tree, own_common_dir=inside):
-                embedded = link / ".git"
-                if embedded.is_dir() and not _crosses_link(workspace, embedded):
-                    pending.append((embedded, link))
+            trees.setdefault(target_key, link)
+            collect(target)
+            pending.append(target)
     return found
 
 
-def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
-    """What to mount over the workspace, as (host path, mode), for the *git_dirs* in it."""
+def _sources(
+    workspace: Path,
+    git_dirs: list[Path],
+    pointers: Iterable[Path] = (),
+) -> list[tuple[Path, str]]:
+    """What to mount over the workspace, as (host path, mode), for the *git_dirs* in it.
+
+    *pointers* are the ``.git`` files of submodules, as the index places them.
+    """
     dot_git = workspace / ".git"
     _reject_link(dot_git)
     mounts: dict[Path, str] = {}
@@ -445,9 +488,11 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
         Pointed at a git directory of the agent's own, it would bypass everything else here.
         """
         tree = _working_tree(git_dir)
-        if tree is None or workspace not in tree.parents:
-            return
-        pointer = tree / ".git"
+        if tree is not None and workspace in tree.parents:
+            protect_pointer_file(tree / ".git")
+
+    def protect_pointer_file(pointer: Path) -> None:
+        tree = pointer.parent
         for path in reversed([pointer, *pointer.parents]):
             if workspace in path.parents:
                 _reject_link(path)
@@ -490,6 +535,8 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
             protect(entry / _WORKTREE_CONFIG, create=worktree_config)
             protect_includes(entry / _WORKTREE_CONFIG)
         protect_pointer(git_dir)
+    for pointer in pointers:
+        protect_pointer_file(pointer)
     return list(mounts.items())
 
 
@@ -519,12 +566,13 @@ def git_guard_mounts(
     if not open_targets:
         return []
     git_dirs: list[Path] = []
+    pointers: list[Path] = []
     try:
-        _git_dirs(workspace, git_dirs)
+        _git_dirs(workspace, git_dirs, pointers)
     finally:
         # Also when the search fails: the launch stops, but git on the host goes on.
         _disarm_redirects(git_dirs)
-    sources = _sources(workspace, git_dirs)
+    sources = _sources(workspace, git_dirs, pointers)
     root = Path(os.path.normpath(workspace))
     for path, _mode in sources:
         # Whatever the agent wrote into git's files, nothing from outside the workspace.

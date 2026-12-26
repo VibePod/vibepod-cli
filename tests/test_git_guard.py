@@ -227,6 +227,27 @@ def test_submodule_pointers_cannot_be_redirected(repo: Path, tmp_path: Path) -> 
     assert modes["/workspace/.git/modules/libs/a/modules/vendor/b/config"] == "ro"
 
 
+def test_submodule_pointers_are_protected_without_a_working_tree_setting(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Git finds a submodule's working tree from the index too, not only from core.worktree."""
+    outer = _source(tmp_path, "outer")
+    _add_submodule(outer, _source(tmp_path, "inner"), "vendor/b")
+    _add_submodule(repo, outer, "libs/a")
+    _update_submodules(repo)
+    modules = repo / ".git" / "modules" / "libs" / "a"
+    for config in [modules / "config", modules / "modules" / "vendor" / "b" / "config"]:
+        _git(repo, "config", "--file", str(config), "--unset", "core.worktree")
+    _git(repo, "status", "--ignore-submodules=none")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/libs/a/.git"] == "ro"
+    assert modes["/workspace/libs/a/vendor/b/.git"] == "ro"
+    assert modes["/workspace/libs/a/vendor/b"] == "rw"
+
+
 def test_submodule_pointers_of_a_linked_worktree_are_protected(
     repo: Path,
     tmp_path: Path,
