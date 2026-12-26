@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import struct
 import subprocess
 from pathlib import Path
 
@@ -282,6 +284,80 @@ def test_a_commondir_planted_in_an_embedded_git_dir_is_disarmed(repo: Path, tmp_
     embedded = _embed(repo, _source(tmp_path, "a"), "libs/a")
     (embedded / "commondir").write_text("../../evil\n")
     assert git_guard.restore_git_redirects(repo) == [embedded / "commondir"]
+
+
+def _gitlink(repo: Path, git_dir: Path, tree: Path, path: str) -> None:
+    """Record a submodule at *path* in the index of *git_dir*, as the agent can."""
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(tree)}
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"160000,{head},{path}"],
+        cwd=tree,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_a_git_dir_that_leads_back_to_one_already_seen_is_visited_once(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """The agent can give a module of its own repository the workspace as its working tree."""
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a", register=False)
+    module = embedded / "modules" / "b"
+    _git(tmp_path, "init", "--quiet", "--bare", str(module))
+    (module / "config").write_text("[core]\n\tworktree = ../../../../..\n")
+    _gitlink(repo, module, repo, "libs/a")
+    assert git_guard._working_tree(module) == repo
+    calls = []
+    listed = git_guard._gitlinks
+
+    def counted(*args, **kwargs):
+        calls.append(args[0])
+        assert len(calls) < 20, "the search for submodules does not end"
+        return listed(*args, **kwargs)
+
+    monkeypatch.setattr(git_guard, "_gitlinks", counted)
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/libs/a/.git/modules/b/config"] == "ro"
+    assert len(calls) == len(set(calls)) == 3
+
+
+def _craft_gitlink_index(index: Path, name: str, head: str) -> None:
+    """An index with one submodule at *name*, written byte by byte: git would refuse the name."""
+    raw = name.encode()
+    entry = struct.pack(">10I", 0, 0, 0, 0, 0, 0, 0o160000, 0, 0, 0) + bytes.fromhex(head)
+    entry += struct.pack(">H", min(len(raw), 0xFFF)) + raw
+    entry += b"\0" * (8 - len(entry) % 8)
+    data = b"DIRC" + struct.pack(">II", 2, 1) + entry
+    index.write_bytes(data + hashlib.sha1(data).digest())
+
+
+@pytest.mark.parametrize("name", ["../outside", "libs/../../outside", "{outside}"])
+def test_a_submodule_path_that_leaves_the_workspace_mounts_nothing_from_there(
+    repo: Path,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    """Git lists any path the index holds, and the agent can write the index."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _git(outside, "init", "--quiet", "-b", "main")
+    (repo / "libs").mkdir()
+    name = name.format(outside=outside)
+    _craft_gitlink_index(repo / ".git" / "index", name, _git(repo, "rev-parse", "HEAD").strip())
+    assert name in _git(repo, "ls-files", "--stage")
+
+    mounts = git_guard.git_guard_mounts(repo, ["/workspace"])
+
+    assert "/workspace/.git/config" in _modes(mounts)
+    for source, target, _ in mounts:
+        assert repo in Path(os.path.normpath(source)).parents
+        assert ".." not in target.split("/")
 
 
 def test_a_submodule_behind_a_link_is_left_out(repo: Path, tmp_path: Path) -> None:

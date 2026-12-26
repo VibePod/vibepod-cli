@@ -268,8 +268,14 @@ def _gitlinks(git_dir: Path, tree: Path, *, own_common_dir: bool) -> list[Path]:
     links = set()
     for record in result.stdout.split(b"\0"):
         meta, _, name = record.partition(b"\t")
-        if meta.startswith(b"160000 "):
-            links.add(tree / os.fsdecode(name))
+        if not meta.startswith(b"160000 "):
+            continue
+        relative = Path(os.fsdecode(name))
+        # The agent can write the index, and git lists whatever it holds: a path that leaves
+        # the tree leads to nothing the agent could write.
+        if not relative.parts or relative.anchor or ".." in relative.parts:
+            continue
+        links.add(tree / relative)
     return sorted(links)
 
 
@@ -295,10 +301,20 @@ def _git_dirs(workspace: Path) -> list[Path]:
     else:
         return []
     found: list[Path] = []
+    seen: set[tuple[int, int]] = set()
     pending = [(top, workspace)]
     while pending:
         root, root_tree = pending.pop(0)
         for git_dir in _repository_dirs(root):
+            # The agent can write git directories whose working tree leads back to one already
+            # seen, under another name too.
+            try:
+                status = git_dir.stat()
+            except OSError:
+                continue
+            if (status.st_dev, status.st_ino) in seen:
+                continue
+            seen.add((status.st_dev, status.st_ino))
             inside = workspace in git_dir.parents
             if inside:
                 found.append(git_dir)
@@ -438,9 +454,15 @@ def git_guard_mounts(
         return []
     git_dirs = _git_dirs(workspace)
     _disarm_redirects(git_dirs)
+    sources = _sources(workspace, git_dirs)
+    root = Path(os.path.normpath(workspace))
+    for path, _mode in sources:
+        # Whatever the agent wrote into git's files, nothing from outside the workspace.
+        if root not in Path(os.path.normpath(path)).parents:
+            raise ValueError(f"{path} is not in the workspace {workspace}")
     return [
         (str(path), f"{target}/{path.relative_to(workspace).as_posix()}", bind_mode(path, mode))
-        for path, mode in _sources(workspace, git_dirs)
+        for path, mode in sources
         for target in open_targets
     ]
 
