@@ -246,8 +246,10 @@ def _default_config() -> dict[str, Any]:
         "board": {
             "url": "",
             "token": "",
-            # Push branches when the board asks (`vp board work --no-push` turns it off).
-            "push": True,
+            # What the worker pushes for the board: `requested` pushes what a person asks
+            # for (Open PR); true also approved branches (`--push`); false nothing
+            # (`--no-push`).
+            "push": "requested",
             # Block a task whose remote cannot be fetched (`--require-fetch`).
             "require_fetch": False,
         },

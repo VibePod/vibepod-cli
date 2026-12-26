@@ -245,9 +245,23 @@ def _board_flag(config: dict[str, Any], key: str, default: bool) -> bool:
     return value is not False and value != 0
 
 
-def _push_enabled(config: dict[str, Any]) -> bool:
-    """Whether `board.push` lets the worker push branches for the board; on unless set off."""
-    return _board_flag(config, "push", True)
+def _push_settings(config: dict[str, Any]) -> tuple[bool, bool]:
+    """What `board.push` lets the worker push: (pushes a person asks for on the board,
+    approved branches too). `requested`, the default, is the first only; true is both and
+    false neither. A value it does not know counts as `requested`."""
+    board = config.get("board")
+    value = board.get("push") if isinstance(board, dict) else None
+    if isinstance(value, bool):
+        return value, value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"true", "yes", "on", "1"}:
+            return True, True
+        if text in {"false", "no", "off", "0"}:
+            return False, False
+    elif isinstance(value, int):
+        return value != 0, value != 0
+    return True, False
 
 
 def _repo_allowed(path: Path) -> bool:
@@ -348,14 +362,17 @@ def board_work(
         bool,
         typer.Option("--keep-worktree", help="Keep task clones after the hand-over or review"),
     ] = False,
-    no_push: Annotated[
-        bool,
+    push: Annotated[
+        bool | None,
         typer.Option(
-            "--no-push",
-            help="Do not push branches for the board: neither an approved one nor on request "
-            "(also board.push: false)",
+            "--push/--no-push",
+            help="--push also pushes approved branches without a person asking, unless they "
+            "change CI configuration (also board.push: true); --no-push pushes nothing, not "
+            "even on request (also board.push: false). By default only what a person asks "
+            "for on the board is pushed.",
+            show_default=False,
         ),
-    ] = False,
+    ] = None,
     require_fetch: Annotated[
         bool,
         typer.Option(
@@ -439,9 +456,10 @@ def board_work(
     work on the branch, in a clone of its own, without changing it: approve, or send it
     back for rework with feedback. A failing --verify command always sends it back.
 
-    When the board asks, the worker pushes branches to GitHub from the repository with your
-    git credentials: the commit a reviewer approved, and the branches of push requests, such
-    as for Open PR. --no-push turns that off.
+    When a person asks on the board, such as with Open PR, the worker pushes the branch to
+    GitHub from the repository with your git credentials. With --push a reviewer also pushes
+    the commit it approved, unless the branch changes CI configuration; --no-push pushes
+    nothing.
     """
     reviewing = mode == WorkMode.REVIEW
     if reviewing:
@@ -502,6 +520,7 @@ def board_work(
             raise typer.Exit(1) from exc
         _ensure_allowed(repo_path)
 
+    on_request, approved = _push_settings(config) if push is None else (push, push)
     host = socket.gethostname().split(".")[0] or "localhost"
     options = WorkOptions(
         project=project,
@@ -526,7 +545,8 @@ def board_work(
         on_fail=(on_fail or OnFail.PLANNED).value,
         max_attempts=max_attempts,
         usage_limit_wait_seconds=usage_wait,
-        push=not no_push and _push_enabled(config),
+        push=on_request,
+        push_approved=approved,
         require_fetch=require_fetch or _board_flag(config, "require_fetch", False),
     )
     runner = DockerAgentRunner(
@@ -590,6 +610,8 @@ def board_work(
             f"Pushed {len(summary.pushed)} branch(es) for the board"
             + (f"; {len(summary.push_failed)} push(es) failed." if summary.push_failed else "."),
         )
+    if summary.push_left:
+        info(f"Left {len(summary.push_left)} approved branch(es) for a person to push.")
     if summary.ended_because.startswith(
         ("The agent could not be started", "The agent could not be stopped"),
     ):

@@ -16,10 +16,12 @@ Their replies carry the board's instructions: pause (take no new task), stop (en
 the task back and sign off) and cancel (end the run of a task the worker no longer holds).
 Heartbeats are sent from the worker's own wait loops, so it stays single-threaded.
 
-Workers also push branches to GitHub when the board asks: a reviewer pushes the commit it
-approved once its approval makes the task ready for a pull request, and any worker serves the
-push requests its heartbeats bring for a repository it has, one at a time. They push from the
-repository itself with the user's git credentials; the board coordinates only.
+Workers also push branches to GitHub when the board asks: any worker serves the push
+requests a person makes on the board (Open PR) that its heartbeats bring for a repository it
+has, one at a time. Only with `push_approved` does a reviewer also push the commit it approved
+once its approval makes the task ready for a pull request, and never one whose branch changes
+CI configuration. They push from the repository itself with the user's git credentials; the
+board coordinates only.
 """
 
 from __future__ import annotations
@@ -242,8 +244,11 @@ class WorkOptions:
     max_attempts: int | None = None
     lease_seconds: int = 10 * 60
     usage_limit_wait_seconds: int = DEFAULT_USAGE_LIMIT_WAIT
-    # Push branches when the board asks: after an approval, and for its push requests.
+    # Push branches when a person asks on the board, such as with Open PR.
     push: bool = True
+    # Also push the commit a reviewer approved without a person asking, unless its branch
+    # changes CI configuration (see CI_CONFIG_DIRS).
+    push_approved: bool = False
     # Block a task whose remote cannot be fetched, instead of working from the repository
     # as it is.
     require_fetch: bool = False
@@ -257,9 +262,11 @@ class WorkSummary:
     # reviews that ended otherwise.
     approved: list[str] = field(default_factory=list)
     reworked: list[str] = field(default_factory=list)
-    # The branches pushed for the board, and those whose push failed.
+    # The branches pushed for the board, those whose push failed, and the approved ones
+    # left for a person to push.
     pushed: list[str] = field(default_factory=list)
     push_failed: list[str] = field(default_factory=list)
+    push_left: list[str] = field(default_factory=list)
     ended_because: str = ""
 
 
@@ -2291,8 +2298,10 @@ class BoardWorker:
 
     def _push_approved(self, request: dict[str, Any]) -> None:
         """Pushes the commit this reviewer approved, as the board asked in its reply to the
-        approval. The request is this worker's for a few minutes; one it does not push goes
-        to the other workers of the project after that."""
+        approval, when `push_approved` lets it. The request is this worker's for a few
+        minutes; one it does not push goes to the other workers of the project after that,
+        unless it is left for a person: then it is reported as not pushed, and Open PR asks
+        for the push again."""
         if request.get("assignee") not in {None, self.options.name}:
             return
         branch = str(request.get("branch") or "")
@@ -2300,6 +2309,25 @@ class BoardWorker:
             self.say("info", f"Not pushing {branch}: pushing is off; the board offers it to others")
             return
         if self._pushing:
+            return
+        if not self.options.push_approved:
+            if request.get("status") != "claimed":
+                # Not this worker's to hand back: the board offers it to the others.
+                self.say(
+                    "info",
+                    f"Not pushing {branch}: approved branches need --push; "
+                    "the board offers it to others",
+                )
+                return
+            self._pushing = True
+            try:
+                self._leave_push(
+                    request,
+                    "this worker pushes approved branches only with --push or board.push: true",
+                    held=True,
+                )
+            finally:
+                self._pushing = False
             return
         self._pushing = True
         try:
@@ -2318,6 +2346,10 @@ class BoardWorker:
             served = 0
             while self.push_queue and not self.stop_requested and (limit is None or served < limit):
                 request = self.push_queue.pop(0)
+                # An approval's push that its reviewer did not make is left to a worker that
+                # pushes approved branches.
+                if not self.options.push_approved and not requested_by_a_person(request):
+                    continue
                 if request.get("status") in {None, "pending"}:
                     self._serve_push(request)
                     served += 1
@@ -2345,6 +2377,11 @@ class BoardWorker:
                 return
         branch = str(request.get("branch") or "")
         key = str(request.get("taskKey") or branch)
+        if repo is not None and not requested_by_a_person(request):
+            why = self._ci_changes(repo, request)
+            if why is not None:
+                self._leave_push(request, why, held=True)
+                return
         pushed: str | None = None
         error: str | None = problem
         if repo is not None:
@@ -2382,6 +2419,49 @@ class BoardWorker:
             self.summary.push_failed.append(branch)
             self.say("warning", f"Could not push {branch} of {key}: {error}")
 
+    def _leave_push(self, request: dict[str, Any], why: str, held: bool) -> None:
+        """Reports an approval's push as not made, with `why`, so that the card says a person
+        has to push the branch and Open PR can ask for it again. Claims the request first
+        unless this worker `held` it."""
+        request_id = str(request["id"])
+        branch = str(request.get("branch") or "")
+        key = str(request.get("taskKey") or branch)
+        if not held:
+            try:
+                self.client.claim_push_request(request_id, self.options.name)
+            except BoardApiError as exc:
+                if not (exc.is_conflict or exc.is_not_found):
+                    self.say("warning", f"Could not claim the push request: {exc.message}")
+                return
+        reason = f"not pushed automatically: {why}; a person has to push it, such as with Open PR"
+        self._deliver(
+            f"Reporting the push of {branch}",
+            lambda: self.client.report_push_request(
+                request_id,
+                self.options.name,
+                "failed",
+                None,
+                reason,
+            ),
+        )
+        self.summary.push_left.append(branch)
+        self.say("info", f"Left {branch} of {key} for a person to push: {why}")
+
+    def _ci_changes(self, repo: Path, request: dict[str, Any]) -> str | None:
+        """Why the request's push must wait for a person: its branch changes CI
+        configuration, or git cannot tell whether it does. None when it does not."""
+        branch = str(request.get("branch") or "")
+        commit = str(request.get("headSha") or "") or worktrees.branch_commit(repo, branch) or ""
+        remote = worktrees.push_remote(repo, str(request.get("repositoryRemoteUrl") or "") or None)
+        try:
+            paths = ci_config_paths(worktrees.pushed_paths(repo, commit, remote, branch))
+        except worktrees.GitError as exc:
+            return f"could not tell whether the branch changes CI configuration ({exc})"
+        if not paths:
+            return None
+        shown = ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+        return f"the branch changes CI configuration ({shown})"
+
     def _push_repository(self, request: dict[str, Any]) -> tuple[Path | None, str | None]:
         """The repository to push the request's branch from, found and allowed as a task's
         is, holding the commit to push; else None, and why."""
@@ -2408,6 +2488,58 @@ class BoardWorker:
     def _task_id(self) -> str:
         assert self.task is not None
         return str(self.task["id"])
+
+
+# CI configuration: files and folders whose content CI services run when a branch is pushed,
+# such as GitHub Actions workflows. Matched without regard to case.
+CI_CONFIG_DIRS = (
+    ".github/workflows/",
+    ".github/actions/",
+    ".circleci/",
+    ".buildkite/",
+    ".gitlab/ci/",
+    ".woodpecker/",
+    ".azure-pipelines/",
+)
+CI_CONFIG_FILES = (
+    ".gitlab-ci.yml",
+    ".gitlab-ci.yaml",
+    ".travis.yml",
+    ".travis.yaml",
+    "azure-pipelines.yml",
+    "azure-pipelines.yaml",
+    "bitbucket-pipelines.yml",
+    "bitbucket-pipelines.yaml",
+    ".drone.yml",
+    ".drone.yaml",
+    ".woodpecker.yml",
+    ".woodpecker.yaml",
+    "appveyor.yml",
+    ".appveyor.yml",
+)
+# File names that are CI configuration in any folder.
+CI_CONFIG_NAMES = ("jenkinsfile",)
+
+
+def ci_config_paths(paths: Sequence[str]) -> list[str]:
+    """The paths among `paths` that are CI configuration."""
+    found = []
+    for path in paths:
+        lowered = path.lower()
+        name = lowered.rsplit("/", 1)[-1]
+        if (
+            lowered.startswith(CI_CONFIG_DIRS)
+            or lowered in CI_CONFIG_FILES
+            or name in CI_CONFIG_NAMES
+        ):
+            found.append(path)
+    return found
+
+
+def requested_by_a_person(request: dict[str, Any]) -> bool:
+    """Whether a person asked for this push on the board (Open PR), rather than the board
+    asking on its own after an approval."""
+    return request.get("reason") == "open_pr"
 
 
 # How a review's verdict reads in its run report.
