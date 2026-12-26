@@ -15,7 +15,7 @@ from rich.prompt import Confirm, Prompt
 
 from vibepod import __version__
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
-from vibepod.core import skills_engine
+from vibepod.core import handoff, skills_engine
 from vibepod.core.acp import AcpClientChannel
 from vibepod.core.agents import (
     AGENT_SPECS,
@@ -1445,6 +1445,7 @@ def run(
 
     exit_reason = "normal"
     output_tail = b""
+    host_run_files = handoff.snapshot(workspace_path)
     exit_code = 0
     if not acp:
         warning("Attached to container. Use Ctrl+C to stop.")
@@ -1481,6 +1482,7 @@ def run(
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
+        handoff.report(workspace_path, host_run_files)
 
     if selected_agent == "claude" and "setup-token" in passthrough_args and exit_reason == "normal":
         _capture_claude_setup_token(config_dir)

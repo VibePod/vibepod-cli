@@ -488,6 +488,21 @@ All three columns are best-effort and nullable: an untagged reference stores
 as `NULL`. Databases created by older VibePod versions are migrated
 automatically on first use.
 
+## Files your own tools run
+
+An agent works in your working copy, and programs on your machine run some of
+the files in it: editor tasks, `package.json` scripts, `Makefile`, git hooks,
+CI workflows, the project's virtual environment. When an attached `vp run` ends,
+VibePod lists the common files of this kind that changed during the session, by
+what runs them. It blocks nothing; look at the list before you open the project
+in an editor or run a build.
+
+The list is a reminder, not a guarantee. It leaves out what your build reads
+beyond these files, such as a script in `package.json` that calls another file,
+and repositories more than a few directories deep. Git ignores some of the
+listed files, so `git diff` does not show them all. Detached runs and tasks have
+no such report.
+
 ## The built-in proxy
 
 VibePod starts a `vibepod-proxy` container alongside every agent. It acts as an HTTP(S) MITM proxy and logs all outbound requests to a SQLite database viewable in the Datasette UI (`vp logs start`).
