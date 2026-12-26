@@ -597,7 +597,7 @@ def _refuse_writable_aliases(
     Mounted read-only at the workspace targets only, the file would be writable at the target
     of such a volume. The project config, which the agent can write, can name volumes too.
     """
-    protected = [Path(os.path.realpath(path)) for path, mode in sources if mode == "ro"]
+    protected = [Path(os.path.realpath(path)) for path, mode in sources if "ro" in mode.split(",")]
     for source, target, mode in volumes:
         if "ro" in mode.split(",") or not os.path.isabs(source):
             continue  # read-only, or a named volume
@@ -609,6 +609,19 @@ def _refuse_writable_aliases(
                     f"Mount it read-only, or launch with {PROTECT_ENV}=false if you trust the "
                     "agent with the workspace's git metadata.",
                 )
+
+
+def refuse_writable_aliases(
+    mounts: Iterable[tuple[str, str, str]],
+    volumes: Iterable[tuple[str, str, str]],
+) -> None:
+    """Raise ValueError for a writable volume that reaches a read-only one of *mounts* another way.
+
+    For the read-only git mounts that ``vp board work`` brings for its clones. Nothing when the
+    user turned the protection off.
+    """
+    if git_protected():
+        _refuse_writable_aliases([(Path(source), mode) for source, _, mode in mounts], volumes)
 
 
 def restore_git_redirects(workspace: Path, known: Iterable[Path] = ()) -> list[Path]:

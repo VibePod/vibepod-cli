@@ -455,6 +455,46 @@ def test_task_create_refuses_a_writable_volume_with_the_workspace_git_metadata(
     assert tmp_task_store.list() == []
 
 
+def test_a_board_clone_refuses_a_writable_volume_with_its_protected_git_files(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """`vp board work` mounts the clone's git files read-only itself; a volume must not undo it."""
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp"))
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    clone = tmp_path / "clone"
+    (clone / ".git" / "hooks").mkdir(parents=True)
+    (clone / ".git" / "config").write_text("")
+    board_mounts = [
+        (str(clone / ".git" / "config"), "/workspace/.git/config", "ro"),
+        (str(clone / ".git" / "hooks"), "/workspace/.git/hooks", "ro"),
+    ]
+    stub = _CapturingDockerManager()
+    cfg = _make_config()
+    cfg["agents"]["claude"]["volumes"] = [".:/alias"]
+    monkeypatch.setattr(task_cmd, "get_config", lambda: cfg)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.launch_task(
+            agent="claude",
+            prompt="do the thing",
+            workspace=clone,
+            extra_mounts=board_mounts,
+        )
+    assert stub.run_kwargs is None
+
+    cfg["agents"]["claude"]["volumes"] = [".:/alias:ro"]
+    task_cmd.launch_task(
+        agent="claude",
+        prompt="do the thing",
+        workspace=clone,
+        extra_mounts=board_mounts,
+    )
+    assert stub.run_kwargs is not None
+
+
 def test_task_create_rejects_volume_over_managed_mount(
     monkeypatch,
     tmp_path,

@@ -41,6 +41,7 @@ from vibepod.core.docker import (
 from vibepod.core.git_guard import (
     disarm_after_exit,
     git_guard_mounts,
+    refuse_writable_aliases,
     restore_git_redirects,
     start_redirect_watcher,
 )
@@ -860,6 +861,8 @@ def launch_task(
             volumes=custom_volumes,
             found=git_dirs,
         )
+        # The clones of `vp board work` come with read-only git mounts of their own.
+        refuse_writable_aliases(extra_mounts or [], custom_volumes)
         extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
         error(f"Could not protect the workspace's git metadata: {exc}")
