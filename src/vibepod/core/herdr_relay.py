@@ -172,6 +172,19 @@ def _open_events_file(path: Path) -> tuple[int, os.stat_result] | None:
     return fd, st
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove an events dir; never raises.
+
+    The container can write a tree under it nested deeply enough for rmtree to
+    hit the recursion limit (before Python 3.13), which ignore_errors does not
+    cover. What is left is tried again by the next run's prune.
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+    except (OSError, RecursionError) as exc:
+        logger.debug("herdr relay: could not remove %s: %r", path, exc)
+
+
 def prune_stale_dirs(root: Path) -> None:
     """Remove events dirs left behind by runs whose vp process is gone."""
     if not root.is_dir():
@@ -181,7 +194,7 @@ def prune_stale_dirs(root: Path) -> None:
         if not pid_text.isdigit() or int(pid_text) == os.getpid():
             continue
         if not _pid_alive(int(pid_text)):
-            shutil.rmtree(child, ignore_errors=True)
+            _remove_tree(child)
 
 
 class HerdrEventRelay:
@@ -296,7 +309,7 @@ class HerdrEventRelay:
             self._closed = True
             if acquired:
                 self._send_lock.release()
-        shutil.rmtree(self.host_dir, ignore_errors=True)
+        _remove_tree(self.host_dir)
 
     def _expired(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline

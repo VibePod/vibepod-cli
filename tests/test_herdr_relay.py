@@ -710,6 +710,28 @@ def test_no_release_follows_sends_close_waited_for(tmp_path: Path) -> None:
     assert released == []
 
 
+def test_a_tree_too_deep_to_remove_neither_fails_close_nor_the_next_run(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """rmtree before Python 3.13 can hit the recursion limit on a deep tree the
+    container wrote, which ignore_errors does not cover."""
+
+    def _too_deep(path, ignore_errors=False):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    root = tmp_path / "relay"
+    (root / "1-deadbeef").mkdir(parents=True)  # left by a run whose vp is gone
+    monkeypatch.setattr(herdr_relay, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(herdr_relay.shutil, "rmtree", _too_deep)
+    relay_obj = HerdrEventRelay(PANE, _Recorder(), agent="claude", root=root)
+
+    relay_obj.prepare()  # its prune of the old dir fails quietly
+    relay_obj.close()  # and so does removing its own
+
+    assert relay_obj.host_dir.exists()
+
+
 def test_close_before_prepare_is_harmless(tmp_path: Path) -> None:
     HerdrEventRelay(PANE, _Recorder(), agent="claude", root=tmp_path / "relay").close()
 

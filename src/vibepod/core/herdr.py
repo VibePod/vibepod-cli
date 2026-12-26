@@ -282,6 +282,8 @@ def agent_label(agent: str) -> str:
 
 #: Seconds one herdr socket request may take in total.
 SOCKET_TIMEOUT = 3.0
+#: Bytes read at most for a herdr reply line.
+_MAX_REPLY_BYTES = 64 * 1024
 
 
 def socket_request(
@@ -294,9 +296,10 @@ def socket_request(
     """Send one request to the host herdr socket. Never raises.
 
     Connecting, sending and reading the reply share one *timeout*, so the
-    request never takes longer than that. Returns (ok, error); error is None
-    when herdr is simply unreachable (no socket, no AF_UNIX on Windows) so
-    callers can stay quiet then.
+    request never takes longer than that. The reply line is read whole; a
+    missing, cut-off or malformed reply is a failure. Returns (ok, error);
+    error is None when herdr is simply unreachable (no socket, no AF_UNIX on
+    Windows) so callers can stay quiet then.
     """
     import socket as socket_module
 
@@ -319,15 +322,25 @@ def socket_request(
             sock.connect(str(sock_path))
             sock.settimeout(remaining())
             sock.sendall((json.dumps(request) + "\n").encode())
-            sock.settimeout(remaining())
-            reply = sock.recv(4096).decode("utf-8", errors="replace")
+            reply = b""
+            while b"\n" not in reply and len(reply) < _MAX_REPLY_BYTES:
+                sock.settimeout(remaining())
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
     except OSError as exc:
         return False, str(exc)
+    line = reply.split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
+    if not line:
+        return False, "no reply from herdr"
     try:
-        parsed = json.loads(reply.splitlines()[0]) if reply.strip() else {}
+        parsed = json.loads(line)
     except json.JSONDecodeError:
-        return True, None
-    if isinstance(parsed, dict) and parsed.get("error"):
+        return False, "incomplete or malformed reply from herdr"
+    if not isinstance(parsed, dict):
+        return False, "malformed reply from herdr"
+    if parsed.get("error"):
         return False, f"rejected: {parsed['error']}"
     return True, None
 

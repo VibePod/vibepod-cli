@@ -38,8 +38,10 @@ runs inside a VM whose file share cannot carry socket inodes, so the socket
 cannot be mounted. Regular files do cross that share, so state travels
 through a file instead:
 
-1. `vp run` creates a per-run directory under the VibePod config directory
-   (`~/.config/vibepod/herdr-relay/`), mounts it at `/herdr-events` and sets
+1. `vp run` creates a per-run directory in `herdr-relay/` under the VibePod
+   config directory (`~/Library/Application Support/vibepod/` on macOS,
+   `~/.config/vibepod/` on Linux, or `VP_CONFIG_DIR` when set), mounts it at
+   `/herdr-events` and sets
    `HERDR_EVENTS_FILE=/herdr-events/herdr-events.jsonl`. `HERDR_SOCKET_PATH`
    stays unset.
 2. Reporters inside the container append one JSON line per event — the
@@ -60,7 +62,9 @@ started in: the relay does not follow a different `HERDR_PANE_ID` set with
 
 `vp doctor herdr` shows which transport is in use, and
 `vp doctor herdr <agent>` replays a hook through it to check that events
-reach herdr.
+reach herdr. That replay exists for the agents with shell hooks (`claude`,
+`codex` and `copilot`); for the others the doctor skips it, so it does not
+verify their integration.
 
 ## Opting out
 

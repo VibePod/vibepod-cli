@@ -1559,6 +1559,36 @@ def test_run_accepts_a_pane_override_matching_the_relay(monkeypatch, _tmp_config
     assert "HERDR_PANE_ID is overridden" not in calls["output"]
 
 
+def test_run_removes_the_dir_of_a_relay_that_could_not_be_prepared(
+    monkeypatch,
+    _tmp_config_root,
+) -> None:
+    from vibepod.core.herdr_relay import HerdrEventRelay
+
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    prepare = HerdrEventRelay.prepare
+
+    def _failing_prepare(self: HerdrEventRelay) -> None:
+        prepare(self)  # the run dir exists by now
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(HerdrEventRelay, "prepare", _failing_prepare)
+
+    calls = _run_in_herdr_pane(
+        monkeypatch,
+        workspace,
+        _NoSocketMountManager(),
+        detach=False,
+        relay_root=_tmp_config_root / "relay",
+    )
+
+    assert "could not create the events file relay" in calls["output"]
+    assert calls["event_relay"] is None
+    assert len(calls["relays"]) == 1
+    assert not calls["relays"][0].host_dir.exists()
+
+
 def test_run_mounts_herdr_socket_on_native_engine(monkeypatch, _tmp_config_root) -> None:
     workspace = _tmp_config_root / "workspace"
     workspace.mkdir()

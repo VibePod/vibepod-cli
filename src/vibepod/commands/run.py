@@ -1200,6 +1200,7 @@ def run(
             atexit.register(herdr_relay.close)
         except OSError as exc:
             warning(f"herdr: could not create the events file relay: {exc}")
+            herdr_relay.close()  # removes a run dir prepare() got to create
             herdr_relay = None
     pane_override = merged_env.get("HERDR_PANE_ID")
     if herdr_relay is not None and pane_override not in (None, herdr_relay.pane_id):
