@@ -433,7 +433,10 @@ def herdr_doctor(
 
     console.print()
     console.print("[bold]Binary[/bold]")
-    if herdr_core.container_wiring_enabled():
+    # vp run mounts the socket and injects hooks only with the global opt-in;
+    # the checks and the container probe below follow the same gate
+    wiring = herdr_core.container_wiring_enabled()
+    if wiring:
         warning(
             "  container wiring on (`herdr: true` in the global config): agents can control "
             "herdr, and so run commands on this host",
@@ -519,20 +522,21 @@ def herdr_doctor(
     # reuse for the container probe below (never raises; a dead engine reads as
     # "supported" so the real connection error is reported instead).
     socket_supported = _engine_mounts_host_sockets()
+    hooks_expected = wiring and socket_supported
+    no_hooks_reason = (
+        "container wiring is off" if not wiring else "engine can't mount the herdr socket"
+    )
     entries = herdr_core.BUILTIN_INTEGRATIONS.get(agent, [])
     if not entries:
         console.print("  (no built-in integration for this agent)")
     for _resource, dest in entries:
         target = cfg_dir / dest
         if not target.is_file():
-            if socket_supported:
+            if hooks_expected:
                 warning(f"  missing: {target} — run `vp run {agent}` inside a pane to inject")
                 failures += 1
             else:
-                info(
-                    f"  {target} absent (expected: this engine can't mount the herdr "
-                    "socket, so hooks are never injected)",
-                )
+                info(f"  {target} absent (expected: {no_hooks_reason}, so no hooks are injected)")
         else:
             exec_ok = os.access(target, os.X_OK) if dest.endswith(".sh") else True
             console.print(f"  {target} ({'executable' if exec_ok else 'NOT EXECUTABLE'})")
@@ -546,11 +550,11 @@ def herdr_doctor(
         )
         if registered:
             console.print("  settings.json hooks: registered")
-        elif socket_supported:
+        elif hooks_expected:
             warning("  settings.json hooks: NOT REGISTERED")
             failures += 1
         else:
-            info("  settings.json hooks: not registered (engine can't mount the herdr socket)")
+            info(f"  settings.json hooks: not registered ({no_hooks_reason})")
     if agent == "codex":
         toml_path = cfg_dir / ".codex" / "config.toml"
         registered = toml_path.is_file() and "herdr-agent-state.sh" in toml_path.read_text(
@@ -559,11 +563,11 @@ def herdr_doctor(
         )
         if registered:
             console.print("  config.toml notify: registered")
-        elif socket_supported:
+        elif hooks_expected:
             warning("  config.toml notify: NOT REGISTERED")
             failures += 1
         else:
-            info("  config.toml notify: not registered (engine can't mount the herdr socket)")
+            info(f"  config.toml notify: not registered ({no_hooks_reason})")
 
     log_dirs = {"claude": "", "codex": ".codex", "copilot": ".copilot"}
     if agent in log_dirs:
@@ -583,7 +587,10 @@ def herdr_doctor(
 
     console.print()
     console.print("[bold]Container-side probe[/bold]")
-    volumes, env = herdr_core.herdr_volumes_and_env()
+    # Without the opt-in the probe must not hand the container the socket: it
+    # runs a hook from the agent's writable config dir, which an agent may have
+    # changed, and that hook would get control of herdr.
+    volumes, env = herdr_core.herdr_volumes_and_env() if wiring else ([], {})
     #: hook script dest + payload + shell line per sh-hook agent; the probe
     #: replays the exact in-container call path the agent itself would take.
     probe_payloads = {
@@ -592,7 +599,9 @@ def herdr_doctor(
         "copilot": '{"type":"stop"}',
     }
     probe_reported = False
-    if not volumes or not pane or agent not in probe_payloads:
+    if not wiring:
+        info("  skipped: container wiring is off, so the probe does not mount the herdr socket")
+    elif not volumes or not pane or agent not in probe_payloads:
         warning("  skipped (needs socket + pane env; sh-hook agents only)")
     elif not socket_supported:
         warning(

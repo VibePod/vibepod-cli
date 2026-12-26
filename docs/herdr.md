@@ -97,4 +97,5 @@ API: send a `pane.report_agent` JSON request over the unix socket at
   runtime. Homebrew-on-Linux and musl-linked host binaries may not run in stock
   images; direct socket integrations avoid that dependency. For custom agents
   without a compatible runtime, add one via an [overlay](overlays/index.md).
-- `vp doctor herdr [agent]` diagnoses the whole chain from inside a pane.
+- `vp doctor herdr [agent]` diagnoses the whole chain from inside a pane. Its
+  container-side probe mounts the socket, so it runs only with the opt-in.
