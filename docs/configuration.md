@@ -661,13 +661,16 @@ Limits:
 - Before Docker Engine 28.0 an internal network keeps a gateway address on
   the host, so services listening on all host interfaces stay reachable from
   the container. A proxy or DNS server running on the host would be a way
-  out. VibePod warns on such an engine, and when the network was created
-  before an upgrade and is not isolated yet. A network with IPv6 counts as
-  isolated only when both its IPv4 and IPv6 gateways are.
+  out. VibePod refuses strict launches on such an engine, and when the network
+  was created before an upgrade and is not isolated yet. A network with IPv6
+  counts as isolated only when both its IPv4 and IPv6 gateways are.
 - Docker Engine before 23.0.11, and 24.0 to 25.0.4, can forward DNS lookups
   from internal networks (CVE-2024-29018), which leaves lookups as a way to
-  leak data. VibePod warns when it starts a strict container on such an
-  engine.
+  leak data. VibePod refuses strict launches on such an engine too.
+- If you cannot upgrade Docker, `VP_PROXY_ACCEPT_STRICT_GAPS=true` or
+  `proxy.accept_strict_gaps: true` in the global config launches with a warning
+  instead. That still blocks direct connections, so it is better than turning
+  strict mode off. The setting is ignored in `.vibepod/config.yaml`.
 - The container still shares the host kernel; this is network confinement,
   not a virtual machine.
 - A project `.vibepod/config.yaml` can set `proxy.strict: false` like any
@@ -676,4 +679,5 @@ Limits:
 
 !!! note "Podman"
     Strict network mode has been developed against Docker's internal
-    networks and is not yet verified on Podman.
+    networks and is not yet verified on Podman. VibePod says so at each strict
+    launch there.

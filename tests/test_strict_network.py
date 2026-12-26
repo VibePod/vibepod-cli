@@ -857,6 +857,7 @@ def test_prepare_strict_network_refuses_a_routed_or_missing_extra_network(
 
 
 def test_prepare_strict_network_warns_about_dns_forwarding_engines(monkeypatch) -> None:
+    monkeypatch.setenv("VP_PROXY_ACCEPT_STRICT_GAPS", "true")
     warnings: list[str] = []
     monkeypatch.setattr(launch, "warning", warnings.append)
 
@@ -881,6 +882,7 @@ def test_prepare_strict_network_isolates_the_gateway_on_engines_that_can(monkeyp
 def test_prepare_strict_network_warns_that_older_engines_leave_the_host_reachable(
     monkeypatch,
 ) -> None:
+    monkeypatch.setenv("VP_PROXY_ACCEPT_STRICT_GAPS", "true")
     warnings: list[str] = []
     monkeypatch.setattr(launch, "warning", warnings.append)
     manager = _StrictManager(version="27.3.1")
@@ -898,6 +900,7 @@ def test_prepare_strict_network_warns_about_a_network_created_without_isolation(
     monkeypatch,
 ) -> None:
     """A network from before an engine upgrade keeps its bridge address on the host."""
+    monkeypatch.setenv("VP_PROXY_ACCEPT_STRICT_GAPS", "true")
     warnings: list[str] = []
     monkeypatch.setattr(launch, "warning", warnings.append)
     manager = _StrictManager(version="28.3.2", networks={INTERNAL: True})
@@ -910,6 +913,7 @@ def test_prepare_strict_network_warns_about_a_network_created_without_isolation(
 
 def test_prepare_strict_network_says_so_when_the_engine_version_is_unknown(monkeypatch) -> None:
     """Without a version there is no telling whether lookups leak: say that."""
+    monkeypatch.setenv("VP_PROXY_ACCEPT_STRICT_GAPS", "true")
     warnings: list[str] = []
     monkeypatch.setattr(launch, "warning", warnings.append)
 
@@ -929,7 +933,67 @@ def test_prepare_strict_network_makes_no_docker_claims_about_podman(monkeypatch)
     launch.prepare_strict_network(manager, NETWORK, extra_network=None)
 
     assert manager.isolation_requests == [False]
-    assert warnings == []
+    assert len(warnings) == 1
+    assert "not verified on Podman" in warnings[0]
+    assert "Docker Engine" not in warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("version", "networks", "reason"),
+    [
+        ("24.0.7", {}, "CVE-2024-29018"),
+        ("27.3.1", {}, "28.0 or newer"),
+        ("28.3.2", {INTERNAL: True}, "docker network rm"),
+    ],
+)
+def test_prepare_strict_network_refuses_an_engine_with_gaps(
+    monkeypatch,
+    tmp_path: Path,
+    version: str,
+    networks: dict[str, bool],
+    reason: str,
+) -> None:
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("VP_PROXY_ACCEPT_STRICT_GAPS", raising=False)
+    manager = _StrictManager(version=version, networks=networks)
+
+    with pytest.raises(ValueError, match=reason) as refused:
+        launch.prepare_strict_network(manager, NETWORK, extra_network=None)
+
+    assert "accept_strict_gaps: true" in str(refused.value)
+    # A network made by an old engine would stay without isolation after an upgrade.
+    assert manager.networks == networks
+
+
+@pytest.mark.parametrize(
+    ("text", "env", "accepted"),
+    [
+        ("", None, False),
+        ("proxy:\n  accept_strict_gaps: true\n", None, True),
+        ("proxy:\n  accept_strict_gaps: true\n", "false", False),
+        ("", "true", True),
+    ],
+)
+def test_only_the_user_accepts_strict_gaps(
+    monkeypatch,
+    tmp_path: Path,
+    text: str,
+    env: str | None,
+    accepted: bool,
+) -> None:
+    root = tmp_path / "global"
+    root.mkdir()
+    (root / "config.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("VP_CONFIG_DIR", str(root))
+    monkeypatch.delenv("VP_PROXY_ACCEPT_STRICT_GAPS", raising=False)
+    if env is not None:
+        monkeypatch.setenv("VP_PROXY_ACCEPT_STRICT_GAPS", env)
+    project = tmp_path / "project"
+    (project / ".vibepod").mkdir(parents=True)
+    (project / ".vibepod" / "config.yaml").write_text("proxy:\n  accept_strict_gaps: true\n")
+    monkeypatch.chdir(project)
+
+    assert launch.strict_gaps_accepted() is accepted
 
 
 # ---------------------------------------------------------------------------

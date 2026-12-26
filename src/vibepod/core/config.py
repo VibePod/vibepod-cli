@@ -226,6 +226,9 @@ def _default_config() -> dict[str, Any]:
             # Strict network mode: agents join an internal network whose only
             # way out is the proxy (see core/launch.py). On unless turned off.
             "strict": True,
+            # Launch in strict mode on an engine that cannot fully confine a
+            # container, with a warning (global config only).
+            "accept_strict_gaps": False,
             "image": DEFAULT_IMAGES["proxy"],
             "db_path": str(config_root / "proxy" / "proxy.db"),
             "ca_dir": str(config_root / "proxy" / "mitmproxy"),
