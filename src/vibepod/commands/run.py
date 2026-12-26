@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import sys
@@ -1278,8 +1279,10 @@ def run(
             public_ca_dir, ca_published = _publish_proxy_ca(actual_ca_dir)
         except (OSError, ValueError) as exc:
             error(f"Could not copy the proxy CA certificate for the agent: {exc}")
-            # No container will reference the policy or the pane report.
-            remove_container_policy(config, proxy_policy_id)
+            # No container will reference the policy or the pane report; a
+            # policy that can't be removed must not skip the herdr cleanup.
+            with contextlib.suppress(OSError):
+                remove_container_policy(config, proxy_policy_id)
             if herdr_pane:
                 _release_herdr_agent(selected_agent)
                 _clear_herdr_metadata(selected_agent)

@@ -3552,13 +3552,24 @@ def test_run_publishes_the_proxy_ca_also_without_a_ca_dir(monkeypatch, tmp_path:
     assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == _CA_CERT
 
 
-def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(monkeypatch, tmp_path: Path) -> None:
-    """A launch that stops at the CA copy leaves no launch policy or herdr pane report behind."""
+@pytest.mark.parametrize("removal_fails", [False, True])
+def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(
+    monkeypatch,
+    tmp_path: Path,
+    removal_fails: bool,
+) -> None:
+    """A launch that stops at the CA copy leaves no launch policy or herdr pane report
+    behind, and a policy that can't be removed still lets the herdr cleanup run."""
     captured, _, _ = _ca_proxy_setup(monkeypatch, tmp_path)
     events: list[str] = []
 
     def _fail_publish(ca_dir: Path) -> tuple[Path, bool]:
         raise OSError("disk full")
+
+    def _remove(config: dict, policy_id: str) -> None:
+        events.append(f"remove {policy_id}")
+        if removal_fails:
+            raise PermissionError("read-only policy dir")
 
     monkeypatch.setenv("HERDR_PANE_ID", "pane-1")
     monkeypatch.setattr(run_cmd, "_reexec_with_herdr_hint", lambda *a, **kw: None)
@@ -3569,11 +3580,7 @@ def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(monkeypatch, tmp_pa
     monkeypatch.setattr(run_cmd, "_clear_herdr_metadata", lambda agent: events.append("clear"))
     policy_id = "0123456789abcdef0123456789abcdef"
     monkeypatch.setattr(run_cmd, "_materialize_launch_policy", lambda *a, **kw: policy_id)
-    monkeypatch.setattr(
-        run_cmd,
-        "remove_container_policy",
-        lambda config, policy_id: events.append(f"remove {policy_id}"),
-    )
+    monkeypatch.setattr(run_cmd, "remove_container_policy", _remove)
     monkeypatch.setattr(run_cmd, "_publish_proxy_ca", _fail_publish)
 
     with pytest.raises(typer.Exit) as exc_info:
