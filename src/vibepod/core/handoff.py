@@ -116,6 +116,15 @@ def _state(path: Path) -> str | None:
         return None
 
 
+def _first_link(path: Path, workspace: Path) -> Path | None:
+    """The first directory between *workspace* and *path* that is a link."""
+    parents = path.relative_to(workspace).parents
+    for parent in reversed(parents):
+        if (workspace / parent).is_symlink() and parent.parts:
+            return workspace / parent
+    return None
+
+
 def _files_below(directory: Path, workspace: Path) -> Iterator[Path]:
     if directory.is_symlink():
         yield directory
@@ -146,6 +155,13 @@ def snapshot(workspace: Path) -> Snapshot:
 
     def add(directory: Path, pattern: str, runner: str) -> None:
         path = directory / pattern
+        # What a link leads to may lie outside the workspace; that it is there is what counts.
+        link = _first_link(path, workspace)
+        if link is not None:
+            state = _state(link)
+            if state is not None:
+                found[link.relative_to(workspace).as_posix()] = (runner, state)
+            return
         for number, file in enumerate(
             _files_below(path, workspace) if pattern.endswith("/") else [path],
         ):

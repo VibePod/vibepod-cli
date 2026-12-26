@@ -1282,6 +1282,8 @@ def run(
             )
 
     info(f"Starting {selected_agent} with image {image}")
+    # Before the container runs: an agent with a prompt starts to work at once.
+    host_run_files: handoff.Snapshot = {} if detach else handoff.snapshot(workspace_path)
     container_user = rootless_user
     if not rootless_podman and spec.run_as_host_user:
         container_user = _host_user()
@@ -1445,7 +1447,6 @@ def run(
 
     exit_reason = "normal"
     output_tail = b""
-    host_run_files = handoff.snapshot(workspace_path)
     exit_code = 0
     if not acp:
         warning("Attached to container. Use Ctrl+C to stop.")

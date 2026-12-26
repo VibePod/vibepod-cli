@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
 import pytest
 
+from vibepod.commands import run as run_cmd
 from vibepod.core import handoff
 
 
@@ -67,6 +69,9 @@ def test_links_and_the_executable_bit_count_but_links_are_not_followed(tmp_path:
     before = handoff.snapshot(workspace)
 
     (workspace / ".git/hooks/pre-commit").chmod(0o755)
+    # The files behind a linked directory are not looked at, only the link is named.
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python").write_text("x", encoding="utf-8")
     (workspace / ".venv").symlink_to(tmp_path)
     (workspace / ".envrc").symlink_to(secret)
     after = handoff.snapshot(workspace)
@@ -74,6 +79,7 @@ def test_links_and_the_executable_bit_count_but_links_are_not_followed(tmp_path:
     assert handoff.changes(before, after) == {
         "git": [".git/hooks/pre-commit"],
         "editors": [".envrc (new)"],
+        "virtual environments": [".venv (new)"],
     }
     assert after[".envrc"][1] == f"link:{secret}"
 
@@ -125,3 +131,8 @@ def test_checkouts_of_claude_code_are_not_listed(tmp_path: Path) -> None:
     before = handoff.snapshot(tmp_path)
     _write(tmp_path, ".claude/worktrees/a/src/app.py")
     assert handoff.changes(before, handoff.snapshot(tmp_path)) == {}
+
+
+def test_the_files_are_recorded_before_the_agent_runs() -> None:
+    source = inspect.getsource(run_cmd.run)
+    assert source.index("handoff.snapshot(") < source.index("manager.run_agent(")
