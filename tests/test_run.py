@@ -21,7 +21,7 @@ from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
 from vibepod.core import acp as acp_mod
 from vibepod.core import launch, skills_engine
 from vibepod.core.acp import AcpClientChannel
-from vibepod.core.agents import get_agent_spec, rootless_podman_identity
+from vibepod.core.agents import ACP_ADAPTER_PACKAGES, get_agent_spec, rootless_podman_identity
 from vibepod.core.docker import DockerClientError, DockerManager
 
 # ---------------------------------------------------------------------------
@@ -3671,7 +3671,7 @@ def test_acp_hermes_maps_host_user_onto_runtime_user_on_rootless_podman(
 @pytest.mark.parametrize(
     ("agent", "command"),
     [
-        ("claude", ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]),
+        ("claude", ["npx", "-y", ACP_ADAPTER_PACKAGES["claude"]]),
         ("hermes", ["hermes-acp"]),
         ("cline", ["cline", "--acp"]),
         ("cursor", ["cursor-agent", "acp"]),
@@ -3758,7 +3758,7 @@ def test_acp_ignores_ikwid_with_warning(monkeypatch, _acp_env) -> None:
 
     run_cmd.run(agent="claude", workspace=_acp_env, acp=True, ikwid=True)
 
-    assert captured["command"] == ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
+    assert captured["command"] == ["npx", "-y", ACP_ADAPTER_PACKAGES["claude"]]
 
 
 @_requires_posix_workspace
@@ -4040,7 +4040,7 @@ def test_acp_init_commands_keep_the_acp_command(monkeypatch, _acp_env) -> None:
 
     run_cmd.run(agent="claude", workspace=_acp_env, acp=True)
 
-    assert captured["command"] == ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
+    assert captured["command"] == ["npx", "-y", ACP_ADAPTER_PACKAGES["claude"]]
     assert captured["entrypoint"] == run_cmd._init_entrypoint(["echo hi"])
 
 

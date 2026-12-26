@@ -63,11 +63,11 @@ agents:
     overlay: true # Set false to ignore the project's .vibepod/overlay/ (see Project overlays)
     # acp_command: ACP adapter command for `vp run <agent> --acp` (editor
     # integration via the Agent Client Protocol). Defaults exist for claude,
-    # gemini, qwen, codex, opencode, copilot, auggie, jcode, vibe, hermes
-    # and junie;
+    # gemini, qwen, codex, opencode, copilot, auggie, jcode, vibe, hermes,
+    # pi, cline, junie and cursor (the npx adapters are pinned to a version);
     # override with a list, or a string parsed with shell quoting rules. Not
     # present by default — just add the key to override.
-    # acp_command: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
+    # acp_command: ["npx", "-y", "@agentclientprotocol/claude-agent-acp@<version>"]
 
   gemini:
     enabled: true

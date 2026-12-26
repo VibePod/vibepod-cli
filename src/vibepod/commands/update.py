@@ -8,6 +8,7 @@ from typing import Annotated, Any
 import typer
 
 from vibepod import __version__
+from vibepod.core.agents import ACP_ADAPTER_PACKAGES
 from vibepod.core.docker import (
     DockerClientError,
     DockerException,
@@ -39,6 +40,8 @@ def version(
         "runtime": runtime_name,
         # Kept for backward compatibility: the engine version regardless of runtime.
         "docker": runtime_version,
+        # The npx packages `vp run --acp` starts, unless acp_command overrides them.
+        "acp_adapters": dict(ACP_ADAPTER_PACKAGES),
     }
 
     if as_json:
@@ -51,3 +54,6 @@ def version(
     print(f"VibePod CLI: {info['vibepod']}")
     print(f"Python:      {info['python']}")
     print(f"Runtime:     {runtime_display}")
+    print("Pinned ACP adapters:")
+    for agent, package in ACP_ADAPTER_PACKAGES.items():
+        print(f"  {agent:<7} {package}")

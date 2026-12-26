@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from vibepod.constants import AGENT_SHORTCUTS, DEFAULT_IMAGES, SUPPORTED_AGENTS
 from vibepod.core.agents import (
+    ACP_ADAPTER_PACKAGES,
     get_agent_shortcut,
     get_agent_spec,
     is_supported_agent,
@@ -366,7 +369,7 @@ def test_agents_without_llm_env_map() -> None:
 
 def test_acp_commands_match_contract() -> None:
     expected = {
-        "claude": ["npx", "-y", "@agentclientprotocol/claude-agent-acp"],
+        "claude": ["npx", "-y", ACP_ADAPTER_PACKAGES["claude"]],
         "gemini": [
             "env",
             "HOME=/config",
@@ -375,8 +378,8 @@ def test_acp_commands_match_contract() -> None:
             "--experimental-acp",
         ],
         "qwen": ["qwen", "--experimental-acp"],
-        "codex": ["npx", "-y", "@agentclientprotocol/codex-acp"],
-        "pi": ["npx", "-y", "pi-acp"],
+        "codex": ["npx", "-y", ACP_ADAPTER_PACKAGES["codex"]],
+        "pi": ["npx", "-y", ACP_ADAPTER_PACKAGES["pi"]],
         "opencode": ["opencode", "acp"],
         "copilot": ["copilot", "--acp", "--stdio"],
         "auggie": ["auggie", "--acp"],
@@ -393,6 +396,20 @@ def test_acp_commands_match_contract() -> None:
             assert spec.acp_command == expected[agent]
         else:
             assert spec.acp_command is None, f"{agent} should not have acp_command"
+
+
+def test_npx_acp_adapters_are_pinned_to_an_exact_version() -> None:
+    """An adapter that npx fetches at launch must not float to its latest release."""
+    exact = re.compile(r"^(?:@[\w.-]+/)?[\w.-]+@\d+\.\d+\.\d+$")
+    fetched = {
+        agent: spec.acp_command
+        for agent in SUPPORTED_AGENTS
+        if (spec := get_agent_spec(agent)).acp_command and spec.acp_command[0] == "npx"
+    }
+    assert set(fetched) == {"claude", "codex", "pi"}
+    for agent, command in fetched.items():
+        assert command[:2] == ["npx", "-y"], agent
+        assert exact.match(command[2]), f"{agent} adapter is not pinned: {command[2]}"
 
 
 def test_in_image_acp_commands_extend_the_launch_command() -> None:

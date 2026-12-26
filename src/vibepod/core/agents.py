@@ -61,6 +61,16 @@ class AgentSpec:
     rootless_runtime_id_env: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
 
 
+# ACP adapters that `vp run --acp` fetches with npx, pinned to an exact
+# version so that an upstream release can't change what runs between two
+# VibePod releases. `scripts/update_acp_adapters.py` bumps them.
+ACP_ADAPTER_PACKAGES: dict[str, str] = {
+    "claude": "@agentclientprotocol/claude-agent-acp@0.120.1",
+    "codex": "@agentclientprotocol/codex-acp@2.18.0",
+    "pi": "pi-acp@0.0.36",
+}
+
+
 AGENT_SPECS: dict[str, AgentSpec] = {
     "claude": AgentSpec(
         "claude",
@@ -86,7 +96,7 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         },
         llm_model_args=["--model"],
         headless_prefix=["-p"],
-        acp_command=["npx", "-y", "@agentclientprotocol/claude-agent-acp"],
+        acp_command=["npx", "-y", ACP_ADAPTER_PACKAGES["claude"]],
     ),
     "gemini": AgentSpec(
         "gemini",
@@ -185,7 +195,7 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         },
         llm_model_args=["--oss", "-m"],
         headless_prefix=["exec"],
-        acp_command=["npx", "-y", "@agentclientprotocol/codex-acp"],
+        acp_command=["npx", "-y", ACP_ADAPTER_PACKAGES["codex"]],
     ),
     "pi": AgentSpec(
         "pi",
@@ -201,9 +211,10 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         headless_prefix=["--mode", "json"],
         headless_options_before_prompt=True,
         # Community adapter (svkozak/pi-acp) that runs the image's `pi`. npx
-        # uses a pre-installed copy when the image ships one and fetches it
-        # otherwise; the fetch is cached in the config mount (HOME=/config).
-        acp_command=["npx", "-y", "pi-acp"],
+        # uses a pre-installed copy when the image ships the pinned version
+        # and fetches it otherwise; the fetch is cached in the config mount
+        # (HOME=/config).
+        acp_command=["npx", "-y", ACP_ADAPTER_PACKAGES["pi"]],
     ),
     "agy": AgentSpec(
         "agy",

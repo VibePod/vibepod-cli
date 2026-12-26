@@ -81,6 +81,25 @@ def test_version_json_includes_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     assert info["docker"] == "4.9.3"
 
 
+def test_version_lists_pinned_acp_adapters(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from vibepod.commands import update as update_cmd
+    from vibepod.core.agents import ACP_ADAPTER_PACKAGES
+
+    version_info = {"Version": "27.5.1", "Platform": {"Name": "Docker Engine - Community"}}
+    monkeypatch.setattr(update_cmd, "DockerManager", lambda: _fake_manager(version_info))
+
+    result = runner.invoke(app, ["version"])
+    assert result.exit_code == 0
+    assert "Pinned ACP adapters:" in result.stdout
+    for agent, package in ACP_ADAPTER_PACKAGES.items():
+        assert f"  {agent:<7} {package}" in result.stdout
+
+    result = runner.invoke(app, ["version", "--json"])
+    assert json.loads(result.stdout)["acp_adapters"] == ACP_ADAPTER_PACKAGES
+
+
 def test_version_runtime_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     from vibepod.commands import update as update_cmd
     from vibepod.core.docker import DockerClientError
