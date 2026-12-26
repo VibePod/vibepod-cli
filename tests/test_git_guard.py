@@ -672,6 +672,34 @@ def test_a_linked_worktree_as_workspace_keeps_its_pointer(repo: Path) -> None:
     assert _modes(git_guard.git_guard_mounts(linked, ["/workspace"])) == {"/workspace/.git": "ro"}
 
 
+@pytest.mark.parametrize("config", ["common", "worktree", "submodule"])
+def test_includes_into_a_workspace_with_its_git_directory_elsewhere_are_protected(
+    repo: Path,
+    tmp_path: Path,
+    config: str,
+) -> None:
+    """A linked worktree or a submodule reads configuration from outside the workspace."""
+    if config == "submodule":
+        _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+        workspace = repo / "libs" / "a"
+        settings = repo / ".git" / "modules" / "libs" / "a" / "config"
+    else:
+        workspace = tmp_path / "linked"
+        _git(repo, "config", "extensions.worktreeConfig", "true")
+        _git(repo, "worktree", "add", "--quiet", str(workspace), "-b", "other")
+        settings = repo / ".git" / "config"
+        if config == "worktree":
+            settings = repo / ".git" / "worktrees" / "linked" / "config.worktree"
+    with settings.open("a") as handle:
+        handle.write(f"[include]\n\tpath = {workspace / 'team.gitconfig'}\n")
+    (workspace / "team.gitconfig").write_text("[vp]\n\tprobe = read\n")
+    assert _git(workspace, "config", "vp.probe") == "read\n"
+
+    modes = _modes(git_guard.git_guard_mounts(workspace, ["/workspace"]))
+
+    assert modes["/workspace/team.gitconfig"] == "ro"
+
+
 def test_a_directory_without_a_repository_needs_nothing(tmp_path: Path, repo: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()

@@ -226,6 +226,15 @@ def _gitfile_target(dot_git: Path) -> Path | None:
     return Path(os.path.realpath(dot_git.parent / line[len("gitdir: ") :]))
 
 
+def _common_dir(git_dir: Path) -> Path:
+    """The git directory whose ``config`` the repository at *git_dir* reads.
+
+    A linked worktree's own git directory names it in ``commondir``.
+    """
+    value = next(iter((_read_text(git_dir / "commondir") or "").splitlines()), "")
+    return Path(os.path.realpath(git_dir / value)) if value else git_dir
+
+
 def _working_tree(git_dir: Path) -> Path | None:
     """Where the submodule with the git directory *git_dir* is checked out."""
     value = _config_value(git_dir / "config", "core", "worktree")
@@ -448,11 +457,16 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
 
     if dot_git.is_file():
         # A linked worktree or submodule: the file names the git directory, which lies outside
-        # the workspace and is not mounted. The submodules checked out here point into it.
+        # the workspace and is not mounted. The submodules checked out here point into it, and
+        # the configuration there can include files in the workspace.
         add(dot_git, "ro")
         outside = _gitfile_target(dot_git)
-        for module in _repository_dirs(outside) if outside is not None else ():
-            protect_pointer(module)
+        if outside is not None:
+            protect_includes(_common_dir(outside) / "config")
+            for module in _repository_dirs(outside):
+                protect_includes(module / "config")
+                protect_includes(module / _WORKTREE_CONFIG)
+                protect_pointer(module)
 
     for git_dir in git_dirs:
         pin(git_dir)
