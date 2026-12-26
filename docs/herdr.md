@@ -2,8 +2,28 @@
 
 [herdr](https://herdr.dev/) is a terminal multiplexer for coding agents. When
 you start `vp run <agent>` inside a herdr pane, VibePod detects it
-automatically and wires the container so the agent appears in herdr with live
-state (working / blocked / idle) and session identity:
+automatically and reports the pane's agent identity from the host. The
+container itself gets nothing from herdr by default.
+
+## Live agent state
+
+Set this in the **global** config (`vp config path --global`) to show live state
+(working / blocked / idle) as well:
+
+```yaml
+herdr: true
+```
+
+!!! danger "This gives the agent control of your terminals"
+    herdr's socket is a control API without authentication. Any process in the
+    container, and so any prompt injection that reaches the agent, can use it to
+    open a pane on the host and run commands there as you, read other panes and
+    type into them. That bypasses the container, the proxy and the logs.
+
+The setting is ignored in a project's `.vibepod/config.yaml`, since agents can
+write that file.
+
+With it on, VibePod wires the container:
 
 - the herdr unix socket (and, when usable, the host `herdr` binary) is
   mounted into the container
@@ -22,14 +42,14 @@ working and idle lifecycle events without requiring Node. Agy receives the
 `vp:agy` pane identity and initial state, but its proprietary CLI currently has
 no documented hook or extension API for live state transitions.
 
-No setup is needed. Detection uses `HERDR_ENV=1`, which herdr sets only
+Detection uses `HERDR_ENV=1`, which herdr sets only
 inside its panes.
 
 ## Opting out
 
 - `vp run <agent> --no-herdr` — skip wiring for one run
 - `herdr: false` in `.vibepod/config.yaml` or the global config — disable
-  entirely
+  entirely, the pane identity included
 
 ## Custom agents
 
@@ -39,6 +59,7 @@ config directory:
 
 ```yaml
 herdr:
+  enabled: true # global config only, see "Live agent state"
   integrations:
     gemini:
       - source: ~/.config/my-hooks/gemini-herdr.sh
@@ -76,4 +97,5 @@ API: send a `pane.report_agent` JSON request over the unix socket at
   runtime. Homebrew-on-Linux and musl-linked host binaries may not run in stock
   images; direct socket integrations avoid that dependency. For custom agents
   without a compatible runtime, add one via an [overlay](overlays/index.md).
-- `vp doctor herdr [agent]` diagnoses the whole chain from inside a pane.
+- `vp doctor herdr [agent]` diagnoses the whole chain from inside a pane. Its
+  container-side probe mounts the socket, so it runs only with the opt-in.

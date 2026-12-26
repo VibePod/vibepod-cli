@@ -5,6 +5,10 @@ wires the container so the agent shows up in herdr with live state:
 the herdr unix socket and binary are bind-mounted in, ``HERDR_*`` env is
 forwarded, and VibePod-authored hook scripts are injected into the agent's
 config dir. Everything soft-fails: a broken herdr setup never blocks a run.
+
+The container side is opt-in: herdr's socket can run commands on the host, see
+``container_wiring_enabled``. Without it the pane identity is still reported
+from the host.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - exercised on Python 3.10 CI
     import tomli as tomllib
 
+from vibepod.core.config import _load_yaml, get_global_config_path
 from vibepod.utils.console import info, warning
 
 DEFAULT_SOCKET = Path("~/.config/herdr/herdr.sock")
@@ -436,6 +441,21 @@ def herdr_enabled(config: dict[str, Any]) -> bool:
     return bool(value)
 
 
+def container_wiring_enabled() -> bool:
+    """True when the user asked for herdr's control socket inside containers.
+
+    The socket is not limited to reporting state: whoever holds it can open host
+    panes and run commands in them, so mounting it gives the agent the host. Only
+    an explicit ``herdr: true`` or ``herdr: {enabled: true}`` in the *global*
+    config turns it on. The project config is not asked, because an agent can
+    write that file in its workspace and would grant itself the socket.
+    """
+    value = _load_yaml(get_global_config_path()).get("herdr")
+    if isinstance(value, dict):
+        value = value.get("enabled")
+    return value is True
+
+
 def pane_reporting_enabled(config: dict[str, Any], *, no_herdr: bool) -> bool:
     """True when this run should report its agent to the herdr pane.
 
@@ -455,11 +475,19 @@ def apply_herdr_if_enabled(
 ) -> tuple[list[tuple[str, str, str]], dict[str, str]]:
     """Wire herdr for this run when inside a herdr pane. Never raises.
 
-    Returns (extra_volumes, env). Empty when disabled, not in a pane, or when
+    Returns (extra_volumes, env). Empty when disabled, not in a pane, when the
+    global config does not opt in (see ``container_wiring_enabled``), or when
     *mount_socket* is False because the container engine cannot bind-mount a
     host unix socket — the caller still reports pane identity from the host.
     """
     if not pane_reporting_enabled(config, no_herdr=no_herdr):
+        return [], {}
+    if not container_wiring_enabled():
+        info(
+            "herdr pane detected: reporting pane identity from the host only. Live agent state "
+            "needs `herdr: true` in the global config, which gives the agent control of herdr "
+            "and so of this host's terminals",
+        )
         return [], {}
     if not mount_socket:
         warning(
@@ -487,4 +515,8 @@ def apply_herdr_if_enabled(
         return volumes, env
     detail = f"{synced} integration file(s)" if synced else "socket and env only"
     info(f"herdr pane detected: wiring {agent} state reporting ({detail})")
+    warning(
+        "herdr: the control socket is mounted; processes in the container can open host panes "
+        "and run commands in them",
+    )
     return volumes, env

@@ -319,7 +319,20 @@ def test_codex_notify_idempotent(tmp_path: Path) -> None:
     assert (tmp_path / ".codex" / "config.toml").read_text() == first
 
 
-def _activate(monkeypatch, tmp_path: Path, with_binary: bool = True) -> None:
+def _global_config(monkeypatch, tmp_path: Path, text: str) -> None:
+    root = tmp_path / "vp-config"
+    root.mkdir(exist_ok=True)
+    (root / "config.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("VP_CONFIG_DIR", str(root))
+
+
+def _activate(
+    monkeypatch,
+    tmp_path: Path,
+    with_binary: bool = True,
+    opt_in: bool = True,
+) -> None:
+    _global_config(monkeypatch, tmp_path, "herdr: true\n" if opt_in else "")
     sock = _make_socket(tmp_path / "herdr.sock")
     monkeypatch.setenv("HERDR_ENV", "1")
     monkeypatch.setenv("HERDR_SOCKET_PATH", str(sock))
@@ -366,6 +379,52 @@ def test_apply_wires_claude(monkeypatch, tmp_path: Path) -> None:
     assert env["HERDR_SOCKET_PATH"] == "/herdr/herdr.sock"
     assert (config_dir / "hooks" / "herdr-agent-state.sh").is_file()
     assert (config_dir / "settings.json").is_file()
+
+
+def test_apply_does_not_mount_the_socket_by_default(monkeypatch, tmp_path: Path, capsys) -> None:
+    _activate(monkeypatch, tmp_path, opt_in=False)
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+
+    assert herdr.apply_herdr_if_enabled("claude", config_dir, {}, no_herdr=False) == ([], {})
+
+    assert not (config_dir / "settings.json").exists()
+    assert "from the host only" in capsys.readouterr().out
+    # The host still reports which agent runs in the pane.
+    assert herdr.pane_reporting_enabled({}, no_herdr=False) is True
+
+
+def test_apply_ignores_opt_in_from_the_merged_project_config(monkeypatch, tmp_path: Path) -> None:
+    """An agent can write .vibepod/config.yaml, so it cannot grant itself the socket."""
+    _activate(monkeypatch, tmp_path, opt_in=False)
+    for value in (True, {"enabled": True}):
+        assert herdr.apply_herdr_if_enabled(
+            "claude",
+            tmp_path / "cfg",
+            {"herdr": value},
+            no_herdr=False,
+        ) == ([], {})
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", False),
+        ("herdr: false\n", False),
+        ("herdr: true\n", True),
+        ("herdr:\n  enabled: true\n", True),
+        ("herdr:\n  integrations: {}\n", False),
+        ('herdr: "yes please"\n', False),
+    ],
+)
+def test_container_wiring_needs_an_explicit_true(
+    monkeypatch,
+    tmp_path: Path,
+    text: str,
+    expected: bool,
+) -> None:
+    _global_config(monkeypatch, tmp_path, text)
+    assert herdr.container_wiring_enabled() is expected
 
 
 def test_apply_wires_codex_notify(monkeypatch, tmp_path: Path) -> None:
