@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from uuid import uuid4
 
 from vibepod.constants import CONTAINER_LABEL_MANAGED, agent_ids
+from vibepod.core.acp import HostRequestFilter
 
 docker: Any | None
 APIError: type[Exception]
@@ -2365,6 +2366,7 @@ class DockerManager:
         on_attached: Any = None,
         auto_remove: bool = False,
         initial_stdin: bytes = b"",
+        output_filter: HostRequestFilter | None = None,
     ) -> int:
         """Attach local stdin/stdout to a container without a TTY (ACP mode).
 
@@ -2377,6 +2379,8 @@ class DockerManager:
         container's AutoRemove setting so the exit code survives its removal.
         ``initial_stdin`` is written to the container first: the client bytes
         the ACP handshake already read from our stdin (see ``core.acp``).
+        ``output_filter`` decides which of the container's messages reach our
+        stdout.
         """
         try:
             sock_wrapper = self.client.api.attach_socket(
@@ -2471,6 +2475,8 @@ class DockerManager:
                 payload = buffer[8 : 8 + length]
                 buffer = buffer[8 + length :]
                 if stream_type == _STREAM_STDOUT:
+                    if output_filter is not None:
+                        payload = output_filter.feed(payload)
                     sys.stdout.buffer.write(payload)
                     sys.stdout.buffer.flush()
                 elif stream_type == _STREAM_STDERR:
@@ -2575,6 +2581,9 @@ class DockerManager:
                             except OSError:
                                 stdin_fd = None
         finally:
+            if output_filter is not None:
+                sys.stdout.buffer.write(output_filter.finish())
+                sys.stdout.buffer.flush()
             if stdio_reader is not None:
                 stdio_reader.close()
             try:

@@ -3547,6 +3547,7 @@ def _make_acp_manager(captured: dict, networks: list[str] | None = None):
             on_attached=None,
             auto_remove=False,
             initial_stdin=b"",
+            output_filter=None,
         ) -> int:
             captured["attach_stdio_called"] = True
             captured["attach_auto_remove"] = auto_remove
@@ -3588,7 +3589,7 @@ def _acp_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(run_cmd, "SessionLogger", _FakeSessionLogger)
     # No editor on the test's stdin: run() then skips the ACP handshake, as it
     # does when stdin has no fd. Tests that script an editor override this.
-    monkeypatch.setattr(run_cmd, "_open_acp_channel", lambda: None)
+    monkeypatch.setattr(run_cmd, "_open_acp_channel", lambda **_: None)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     return workspace
@@ -3612,6 +3613,10 @@ def _acp_initialize(request_id: object = 7, *, form: bool = True) -> bytes:
     )
 
 
+def _acp_handed_over(initialize: bytes) -> bytes:
+    return acp_mod.without_host_capabilities(initialize, json.loads(initialize))
+
+
 def _acp_form_answer(content: dict | None, request_id: str = "vp-1") -> bytes:
     result: dict = {"action": "decline"}
     if content is not None:
@@ -3633,7 +3638,7 @@ def _script_acp_editor(
     os.close(write_fd)
     raw: list[bytes] = []
     channel = AcpClientChannel(read_fd, raw.append)
-    monkeypatch.setattr(run_cmd, "_open_acp_channel", lambda: channel)
+    monkeypatch.setattr(run_cmd, "_open_acp_channel", lambda **_: channel)
     guards: list = []
     monkeypatch.setattr(acp_mod.atexit, "register", guards.append)
 
@@ -3770,9 +3775,11 @@ def test_acp_replays_the_editor_initialize_into_the_container(monkeypatch, _acp_
 
     run_cmd.run(agent="claude", workspace=_acp_env, acp=True)
 
-    # The adapter gets the untouched request and answers it itself: vp wrote
-    # nothing, and its exit guard stays quiet once the container took over.
-    assert captured["initial_stdin"] == _acp_initialize(7)
+    # The adapter answers the request itself: vp wrote nothing, and its exit
+    # guard stays quiet once the container took over. Only the editor's offer to
+    # do file work on the host is gone.
+    assert captured["initial_stdin"] == _acp_handed_over(_acp_initialize(7))
+    assert b'"fs"' not in captured["initial_stdin"]
     assert len(sent) == 0
     guards[0]()
     assert len(sent) == 0
@@ -3803,7 +3810,7 @@ def test_acp_asks_the_editor_before_allowing_the_workspace(monkeypatch, _acp_env
     assert allowed == [_acp_env]
     assert captured["workspace"] == _acp_env
     # The editor's answer was for vp; only initialize reaches the adapter.
-    assert captured["initial_stdin"] == _acp_initialize(7)
+    assert captured["initial_stdin"] == _acp_handed_over(_acp_initialize(7))
 
 
 @_requires_posix_workspace
@@ -4056,6 +4063,7 @@ def test_acp_adapter_exit_code_propagates(monkeypatch, _acp_env) -> None:
             on_attached=None,
             auto_remove=False,
             initial_stdin=b"",
+            output_filter=None,
         ) -> int:
             if on_attached is not None:
                 on_attached()
@@ -4083,6 +4091,7 @@ def test_acp_attach_failure_removes_the_created_container(monkeypatch, _acp_env)
             on_attached=None,
             auto_remove=False,
             initial_stdin=b"",
+            output_filter=None,
         ) -> int:
             raise DockerClientError("attach failed")
 

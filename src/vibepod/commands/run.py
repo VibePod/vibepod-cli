@@ -11,12 +11,13 @@ from pathlib import Path, PurePath
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 from rich.prompt import Confirm, Prompt
 
 from vibepod import __version__
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
 from vibepod.core import skills_engine
-from vibepod.core.acp import AcpClientChannel
+from vibepod.core.acp import AcpClientChannel, HostRequestFilter
 from vibepod.core.agents import (
     AGENT_SPECS,
     AgentSpec,
@@ -29,7 +30,7 @@ from vibepod.core.agents import (
     validate_llm_support,
 )
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
-from vibepod.core.config import get_config
+from vibepod.core.config import _load_yaml, get_config, get_global_config_path
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
 from vibepod.core.herdr import (
     PANE_LABEL as _HERDR_PANE_LABEL,
@@ -500,7 +501,7 @@ def _compose_file_present(workspace: Path) -> bool:
     return (workspace / "docker-compose.yml").exists() or (workspace / "compose.yml").exists()
 
 
-def _open_acp_channel() -> AcpClientChannel | None:
+def _open_acp_channel(*, host_capabilities: bool = False) -> AcpClientChannel | None:
     """Bind the ACP client channel to our stdin/stdout; None without a real stdin fd."""
     try:
         read_fd = sys.stdin.fileno()
@@ -511,7 +512,37 @@ def _open_acp_channel() -> AcpClientChannel | None:
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
 
-    return AcpClientChannel(read_fd, _write)
+    return AcpClientChannel(read_fd, _write, host_capabilities=host_capabilities)
+
+
+def _acp_host_capabilities() -> bool:
+    """True when the global config lets editors do file and terminal work for the agent.
+
+    The project config is not asked: an agent can write that file.
+    """
+    acp_cfg = _load_yaml(get_global_config_path()).get("acp")
+    allowed = isinstance(acp_cfg, dict) and acp_cfg.get("host_capabilities") is True
+    if allowed:
+        warning(
+            "acp.host_capabilities is on: the agent can have the editor read and write files "
+            "on this host",
+        )
+    return allowed
+
+
+def _acp_request_filter() -> HostRequestFilter:
+    """Holds back the agent's requests for host access, and names the first of each kind."""
+    named: set[str] = set()
+
+    def refused(what: str) -> None:
+        if what not in named and len(named) < 10:
+            named.add(what)
+            warning(
+                f"ACP: held back {escape(what)} from the container. "
+                "See 'File access stays in the container' in the ACP docs.",
+            )
+
+    return HostRequestFilter(refused)
 
 
 def _acp_abort_message() -> str:
@@ -791,9 +822,11 @@ def run(
         error(str(exc))
         raise typer.Exit(1) from exc
 
+    acp_host_capabilities = False
     acp_channel: AcpClientChannel | None = None
     if acp:
-        acp_channel = _open_acp_channel()
+        acp_host_capabilities = _acp_host_capabilities()
+        acp_channel = _open_acp_channel(host_capabilities=acp_host_capabilities)
     if acp_channel is not None:
         # Hold the editor's initialize: the questions and aborts below reach
         # the editor through it, and the container answers it once it runs.
@@ -1457,6 +1490,7 @@ def run(
                 on_attached=_finish_acp_launch,
                 auto_remove=auto_remove,
                 initial_stdin=acp_channel.take_replay() if acp_channel is not None else b"",
+                output_filter=None if acp_host_capabilities else _acp_request_filter(),
             )
         else:
             output_tail = manager.attach_interactive(container, logger=logger)
