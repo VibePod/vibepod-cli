@@ -43,6 +43,11 @@ MAX_DRAIN_POLLS = 16
 #: Seconds close() may spend stopping the thread and draining, in total, so an
 #: unresponsive herdr cannot hold up the end of a run.
 CLOSE_TIMEOUT = 5.0
+#: Seconds one forwarded event may take; close() shortens it to what is left of
+#: its deadline, so a send that starts before the deadline cannot outlast it.
+SEND_TIMEOUT = 3.0
+#: Extra seconds close() waits for a send in flight at its deadline to return.
+SEND_GRACE = 0.25
 ALLOWED_STATES = frozenset({"working", "blocked", "idle"})
 REQUIRED_FIELDS = ("pane_id", "source", "agent", "state")
 OPTIONAL_FIELDS = ("display_agent", "agent_session_id")
@@ -62,7 +67,8 @@ _OPEN_FLAGS = (
     | getattr(os, "O_BINARY", 0)
 )
 
-Sender = Callable[[dict[str, Any]], bool]
+#: Forwards one event within the given number of seconds; True if herdr took it.
+Sender = Callable[[dict[str, Any], float], bool]
 
 
 def relay_root() -> Path:
@@ -205,6 +211,10 @@ class HerdrEventRelay:
         self._buffer = b""
         self._discarding = False
         self._lock = threading.Lock()
+        # held for each send; once close() has taken it and set _closed, no
+        # send starts any more, so none reaches herdr after the agent is released
+        self._send_lock = threading.Lock()
+        self._closed = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._deadline: float | None = None
@@ -259,6 +269,15 @@ class HerdrEventRelay:
                 self._safe_poll()
                 if self._offset == before or self._expired():
                     break
+        if not self._closed:
+            # a send in flight ends by the deadline (its timeout is cut to it);
+            # wait for it, then let no other start. A sender that ignores its
+            # timeout is not waited for past the grace, but starts nothing new.
+            left = max(0.0, self._deadline - time.monotonic())
+            acquired = self._send_lock.acquire(timeout=left + SEND_GRACE)
+            self._closed = True
+            if acquired:
+                self._send_lock.release()
         shutil.rmtree(self.host_dir, ignore_errors=True)
 
     def _expired(self) -> bool:
@@ -277,7 +296,8 @@ class HerdrEventRelay:
     def poll(self) -> int:
         """Forward every complete new line; return how many were forwarded.
 
-        Once close() has run out of time, gives up waiting for the lock and
+        Each send gets at most what is left of the close deadline. Once close()
+        has run out of time, or has finished, gives up waiting for the lock and
         stops forwarding the rest of the batch.
         """
         wait = -1.0 if self._deadline is None else max(0.0, self._deadline - time.monotonic())
@@ -293,7 +313,10 @@ class HerdrEventRelay:
                     self.dropped += 1
                     logger.debug("herdr relay: dropped invalid event %r", line[:200])
                     continue
-                if self._send(event):
+                accepted = self._forward(event)
+                if accepted is None:
+                    break
+                if accepted:
                     forwarded += 1
                 else:
                     self.rejected += 1
@@ -302,6 +325,22 @@ class HerdrEventRelay:
             return forwarded
         finally:
             self._lock.release()
+
+    def _forward(self, event: dict[str, Any]) -> bool | None:
+        """Send one event, within what is left of the close deadline.
+
+        None when nothing may be sent any more: the deadline has passed or
+        close() has finished.
+        """
+        with self._send_lock:
+            if self._closed:
+                return None
+            timeout = SEND_TIMEOUT
+            if self._deadline is not None:
+                timeout = min(timeout, self._deadline - time.monotonic())
+                if timeout <= 0:
+                    return None
+            return self._send(event, timeout)
 
     def _reset(self, identity: tuple[int, int] | None) -> None:
         self._identity = identity

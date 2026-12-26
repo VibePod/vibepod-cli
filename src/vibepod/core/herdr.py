@@ -17,6 +17,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -279,11 +280,23 @@ def agent_label(agent: str) -> str:
     return f"vp:{agent}"
 
 
-def socket_request(method: str, params: dict[str, Any], *, tag: str) -> tuple[bool, str | None]:
+#: Seconds one herdr socket request may take in total.
+SOCKET_TIMEOUT = 3.0
+
+
+def socket_request(
+    method: str,
+    params: dict[str, Any],
+    *,
+    tag: str,
+    timeout: float = SOCKET_TIMEOUT,
+) -> tuple[bool, str | None]:
     """Send one request to the host herdr socket. Never raises.
 
-    Returns (ok, error); error is None when herdr is simply unreachable
-    (no socket, no AF_UNIX on Windows) so callers can stay quiet then.
+    Connecting, sending and reading the reply share one *timeout*, so the
+    request never takes longer than that. Returns (ok, error); error is None
+    when herdr is simply unreachable (no socket, no AF_UNIX on Windows) so
+    callers can stay quiet then.
     """
     import socket as socket_module
 
@@ -292,11 +305,21 @@ def socket_request(method: str, params: dict[str, Any], *, tag: str) -> tuple[bo
     if sock_path is None or not hasattr(socket_module, "AF_UNIX"):
         return False, None
     request = {"id": f"vibepod:{os.getpid()}:{tag}", "method": method, "params": params}
+    end = time.monotonic() + timeout
+
+    def remaining() -> float:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("herdr did not answer in time")
+        return left
+
     try:
         with socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM) as sock:
-            sock.settimeout(3)
+            sock.settimeout(remaining())
             sock.connect(str(sock_path))
+            sock.settimeout(remaining())
             sock.sendall((json.dumps(request) + "\n").encode())
+            sock.settimeout(remaining())
             reply = sock.recv(4096).decode("utf-8", errors="replace")
     except OSError as exc:
         return False, str(exc)
@@ -381,9 +404,10 @@ def _report_agent_via_socket(agent: str, pane: str) -> bool:
     return ok
 
 
-def forward_event(params: dict[str, Any]) -> bool:
-    """Forward one relayed ``pane.report_agent`` event to the host socket."""
-    ok, _ = socket_request("pane.report_agent", params, tag="relay")
+def forward_event(params: dict[str, Any], timeout: float = SOCKET_TIMEOUT) -> bool:
+    """Forward one relayed ``pane.report_agent`` event to the host socket
+    within *timeout* seconds."""
+    ok, _ = socket_request("pane.report_agent", params, tag="relay", timeout=timeout)
     return ok
 
 

@@ -68,7 +68,7 @@ def test_herdr_doctor_probes_file_relay_on_vm_backed_engine(
     herdr_core.sync_herdr_files("claude", cfg_dir, {})
     herdr_core.register_claude_hooks(cfg_dir)
     forwarded: list[dict] = []
-    monkeypatch.setattr(herdr_core, "forward_event", lambda e: forwarded.append(e) or True)
+    monkeypatch.setattr(herdr_core, "forward_event", lambda e, timeout: forwarded.append(e) or True)
     seen: dict = {}
 
     class _Containers:
@@ -273,7 +273,7 @@ def test_herdr_doctor_reports_events_herdr_rejects(
     cfg_dir = _herdr_doctor_env(monkeypatch, tmp_path, sockets=False)
     herdr_core.sync_herdr_files("claude", cfg_dir, {})
     herdr_core.register_claude_hooks(cfg_dir)
-    monkeypatch.setattr(herdr_core, "forward_event", lambda event: False)
+    monkeypatch.setattr(herdr_core, "forward_event", lambda event, timeout: False)
 
     def run(self, image, **kwargs):
         host_dir = next(

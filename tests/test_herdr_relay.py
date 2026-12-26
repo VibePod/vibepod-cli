@@ -44,7 +44,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.events: list[dict] = []
 
-    def __call__(self, event: dict) -> bool:
+    def __call__(self, event: dict, timeout: float) -> bool:
         self.events.append(event)
         return True
 
@@ -271,7 +271,12 @@ def test_directory_events_file_is_refused(relay) -> None:
 
 
 def test_rejected_send_is_not_counted(tmp_path: Path) -> None:
-    relay_obj = HerdrEventRelay(PANE, lambda event: False, agent="claude", root=tmp_path / "relay")
+    relay_obj = HerdrEventRelay(
+        PANE,
+        lambda event, timeout: False,
+        agent="claude",
+        root=tmp_path / "relay",
+    )
     relay_obj.prepare()
     _append(relay_obj, _line(_event()))
     assert relay_obj.poll() == 0
@@ -337,7 +342,12 @@ def test_close_drains_a_relay_that_never_started(tmp_path: Path) -> None:
 
 
 def test_poll_counts_events_herdr_rejects(tmp_path: Path) -> None:
-    relay_obj = HerdrEventRelay(PANE, lambda event: False, agent="claude", root=tmp_path / "r")
+    relay_obj = HerdrEventRelay(
+        PANE,
+        lambda event, timeout: False,
+        agent="claude",
+        root=tmp_path / "r",
+    )
     relay_obj.prepare()
     _append(relay_obj, _line(_event("working")) + b"garbage\n")
     assert relay_obj.poll() == 0
@@ -381,8 +391,8 @@ def test_close_is_bounded_when_herdr_does_not_answer(monkeypatch, tmp_path: Path
     answer = threading.Event()
     sent: list[dict] = []
 
-    def _hung(event: dict) -> bool:
-        # herdr accepted the connection but never replies within the socket timeout
+    def _hung(event: dict, timeout: float) -> bool:
+        # herdr accepted the connection but the sender ignores its timeout
         sent.append(event)
         answer.wait(2)
         return True
@@ -414,7 +424,7 @@ def test_close_stops_draining_at_its_deadline(monkeypatch, tmp_path: Path) -> No
     monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.5)
     sent: list[dict] = []
 
-    def _slow_herdr(event: dict) -> bool:
+    def _slow_herdr(event: dict, timeout: float) -> bool:
         sent.append(event)
         threading.Event().wait(0.05)
         return True
@@ -440,7 +450,7 @@ class _StuckHerdr:
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def __call__(self, event: dict) -> bool:
+    def __call__(self, event: dict, timeout: float) -> bool:
         self.events.append(event)
         self.started.set()
         self.release.wait(10)
@@ -473,6 +483,104 @@ def test_close_does_not_wait_past_its_deadline_for_the_thread(monkeypatch, tmp_p
     assert relay_obj.poll() == 0
     assert [event["state"] for event in stuck.events] == ["working"]
     assert not relay_obj.host_dir.exists()
+
+
+def test_a_send_gets_the_send_timeout_until_close(tmp_path: Path) -> None:
+    timeouts: list[float] = []
+    relay_obj = HerdrEventRelay(
+        PANE,
+        lambda event, timeout: timeouts.append(timeout) or True,
+        agent="claude",
+        root=tmp_path / "r",
+    )
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) + _line(_event("idle")))
+
+    assert relay_obj.poll() == 2
+    assert timeouts == [herdr_relay.SEND_TIMEOUT] * 2
+    relay_obj.close()
+
+
+def test_a_send_in_flight_at_close_never_outlasts_it(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.6)
+    monkeypatch.setattr(herdr_relay, "SEND_TIMEOUT", 0.4)
+    sends: list[tuple[float, float]] = []
+    started = threading.Event()
+
+    def _unanswered(event: dict, timeout: float) -> bool:
+        # herdr takes each request but never answers; the sender keeps to its timeout
+        begin = time.monotonic()
+        started.set()
+        threading.Event().wait(timeout)
+        sends.append((begin, time.monotonic()))
+        return False
+
+    relay_obj = HerdrEventRelay(
+        PANE,
+        _unanswered,
+        agent="claude",
+        root=tmp_path / "r",
+        interval=0.01,
+    )
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) * 5)
+    relay_obj.start()
+    thread = relay_obj._thread
+    assert thread is not None
+    assert started.wait(5)
+
+    began = time.monotonic()
+    relay_obj.close()  # the first send started before the deadline was set
+    returned = time.monotonic()
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert returned - began < 0.6 + herdr_relay.SEND_GRACE + 0.5
+    # a second full-length send would still be waiting on herdr after close()
+    assert sends
+    assert all(end <= returned for _, end in sends)
+
+
+def test_no_send_starts_once_close_has_returned(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.3)
+    paused = threading.Event()
+    resume = threading.Event()
+    validate = herdr_relay.validate_event
+    seen = {"lines": 0}
+
+    def _pausing_validate(line: bytes, pane_id: str, agent: str) -> dict | None:
+        # the thread is held up between its deadline check and the next send
+        seen["lines"] += 1
+        if seen["lines"] == 2:
+            paused.set()
+            resume.wait(5)
+        return validate(line, pane_id, agent)
+
+    monkeypatch.setattr(herdr_relay, "validate_event", _pausing_validate)
+    closed = threading.Event()
+    sent: list[dict] = []
+    late: list[dict] = []
+
+    def _herdr(event: dict, timeout: float) -> bool:
+        (late if closed.is_set() else sent).append(event)
+        return True
+
+    relay_obj = HerdrEventRelay(PANE, _herdr, agent="claude", root=tmp_path / "r", interval=0.01)
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) + _line(_event("blocked")) + _line(_event("idle")))
+    relay_obj.start()
+    thread = relay_obj._thread
+    assert thread is not None
+    assert paused.wait(5)
+
+    relay_obj.close()
+    closed.set()  # the caller releases the agent in herdr now
+    resume.set()
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert late == []
+    assert [event["state"] for event in sent] == ["working"]
 
 
 def test_close_before_prepare_is_harmless(tmp_path: Path) -> None:
@@ -549,6 +657,20 @@ def test_relay_forwards_to_herdr_socket_as_report_agent(
 
     assert [request["method"] for request in received] == ["pane.report_agent"] * 2
     assert [request["params"] for request in received] == [_event("working"), _event("idle")]
+
+
+def test_a_herdr_request_keeps_to_its_timeout(monkeypatch, sock_dir: Path) -> None:
+    # herdr takes the connection but never answers it
+    server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+    server.bind(str(sock_dir / "herdr.sock"))
+    server.listen(1)
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(sock_dir / "herdr.sock"))
+    try:
+        began = time.monotonic()
+        assert herdr.forward_event(_event("working"), 0.3) is False
+        assert time.monotonic() - began < 1.5
+    finally:
+        server.close()
 
 
 def test_create_event_relay_needs_a_reporting_pane(monkeypatch, tmp_path: Path) -> None:

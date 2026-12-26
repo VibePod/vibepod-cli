@@ -1388,7 +1388,7 @@ def _run_in_herdr_pane(
         calls["relay_agent"] = agent
         relay = HerdrEventRelay(
             "pane-1",
-            lambda event: calls["forwarded"].append(event) or True,
+            lambda event, timeout: calls["forwarded"].append(event) or True,
             agent=agent,
             root=relay_root,
             interval=0.01,
