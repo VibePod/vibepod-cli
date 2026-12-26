@@ -451,6 +451,34 @@ def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path:
         git_guard.git_guard_mounts(repo, ["/workspace"])
 
 
+def test_a_link_in_the_path_a_submodule_pointer_names_stops_the_launch(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """The pointer is read-only, but the agent could aim the link at a git directory of its own."""
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    (repo / "alias").symlink_to(repo / ".git" / "modules" / "libs" / "a")
+    (repo / "libs" / "a" / ".git").write_text("gitdir: ../../alias\n")
+    _git(repo / "libs" / "a", "status")  # git follows it
+
+    with pytest.raises(ValueError, match="alias is a symlink"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+
+
+def test_a_link_in_the_path_the_workspace_pointer_names_stops_the_launch(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
+    (linked / "alias").symlink_to(repo / ".git" / "worktrees" / "linked")
+    (linked / ".git").write_text("gitdir: alias\n")
+    _git(linked, "status")
+
+    with pytest.raises(ValueError, match="alias is a symlink"):
+        git_guard.git_guard_mounts(linked, ["/workspace"])
+
+
 def test_an_include_reached_late_on_a_long_way_is_followed_again_on_a_short_one(
     repo: Path,
     tmp_path: Path,

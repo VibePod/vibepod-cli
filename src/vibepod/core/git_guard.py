@@ -218,12 +218,15 @@ def _real_path(path: Path, workspace: Path) -> Path:
     return current
 
 
-def _gitfile_target(dot_git: Path) -> Path | None:
-    """The git directory that a ``.git`` file names."""
+def _gitfile_target(dot_git: Path, workspace: Path) -> Path | None:
+    """The git directory that a ``.git`` file names; raises ValueError for a symlink in *workspace*.
+
+    The file can be read-only and still lead through a symlink that the agent can replace.
+    """
     line = next(iter((_read_text(dot_git) or "").splitlines()), "")
     if not line.startswith("gitdir: "):
         return None
-    return Path(os.path.realpath(dot_git.parent / line[len("gitdir: ") :]))
+    return _real_path(dot_git.parent.absolute() / line[len("gitdir: ") :], workspace)
 
 
 def _common_dir(git_dir: Path) -> Path:
@@ -353,7 +356,7 @@ def _git_dirs(
         return found
     if dot_git.is_dir():
         top = dot_git
-    elif dot_git.is_file() and (outside := _gitfile_target(dot_git)) is not None:
+    elif dot_git.is_file() and (outside := _gitfile_target(dot_git, workspace)) is not None:
         top = outside
     else:
         return found
@@ -404,7 +407,7 @@ def _git_dirs(
             elif os.path.lexists(embedded):
                 if pointers is not None:
                     pointers.append(embedded)  # a link on the way stops the launch there
-                target = None if crosses else _gitfile_target(embedded)
+                target = None if crosses else _gitfile_target(embedded, workspace)
             else:
                 continue
             if target is None or (target_key := _identity(target)) is None:
@@ -505,7 +508,7 @@ def _sources(
         # the workspace and is not mounted. The submodules checked out here point into it, and
         # the configuration there can include files in the workspace.
         add(dot_git, "ro")
-        outside = _gitfile_target(dot_git)
+        outside = _gitfile_target(dot_git, workspace)
         if outside is not None:
             protect_includes(_common_dir(outside) / "config")
             for module in _repository_dirs(outside):
