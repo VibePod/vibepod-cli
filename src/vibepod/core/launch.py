@@ -25,7 +25,7 @@ from vibepod.core.docker import (
     _is_latest_tag,
     bind_mode,
 )
-from vibepod.core.safe_files import read_regular_file, replace_file
+from vibepod.core.safe_files import private_run_dir, read_regular_file, replace_file
 from vibepod.utils.console import error, warning
 
 CLAUDE_TOKEN_FILENAME = "oauth-token"
@@ -426,8 +426,24 @@ def agent_extra_volumes(agent: str, config_dir: Path) -> list[tuple[str, str, st
 X11_CONTAINER_XAUTH_PATH = "/tmp/.vibepod-xauth"
 
 
-def prepare_x11_auth(display: str, config_dir: Path) -> Path | None:
+def x11_auth_dir(config_dir: Path) -> Path:
+    """Where this run's X11 cookie goes: not in *config_dir*, which the agent can write.
+
+    There the agent could leave a link for vp to write through, and its later sessions could
+    read the cookie. The container has its own mount of the file, so a detached one keeps it
+    after vp exits. A cookie that earlier versions left in *config_dir* is removed.
+    """
+    try:
+        (config_dir / "Xauthority").unlink()
+    except OSError:  # none there, or something of the agent's that is no file
+        pass
+    return private_run_dir("x11")
+
+
+def prepare_x11_auth(display: str, auth_dir: Path) -> Path | None:
     """Write an Xauthority file whose cookies work from inside the container.
+
+    *auth_dir* is the directory from ``x11_auth_dir``.
 
     Host cookies are keyed to the host's hostname (FamilyLocal); the container
     has a different hostname, so the X server rejects its connections with
@@ -452,10 +468,10 @@ def prepare_x11_auth(display: str, config_dir: Path) -> Path | None:
         return None
 
     wild = "".join(f"ffff{line[4:]}\n" for line in entries)
-    auth_file = config_dir / "Xauthority"
+    auth_file = auth_dir / "Xauthority"
     try:
-        fd = os.open(auth_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.close(fd)
+        # O_EXCL: a new file, and never the target of a link.
+        os.close(os.open(auth_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         os.chmod(auth_file, 0o600)
         merge = subprocess.run(
             [xauth, "-f", str(auth_file), "nmerge", "-"],

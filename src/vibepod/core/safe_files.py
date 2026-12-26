@@ -7,10 +7,14 @@ next container; writing through one overwrites it.
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
+
+from vibepod.core.config import get_config_root
 
 
 class UnsafeFileError(OSError):
@@ -65,3 +69,17 @@ def replace_file(path: Path, data: bytes, *, mode: int = 0o600) -> None:
     except BaseException:
         os.unlink(name)
         raise
+
+
+def private_run_dir(name: str) -> Path:
+    """A directory of this run's own in ``<config root>/<name>``, deleted when vp exits.
+
+    For files that are written on the host and mounted into the container. In a directory the
+    agent can write it could put a link in their place, for vp to write through or for the
+    engine to mount.
+    """
+    root = get_config_root() / name
+    root.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(dir=root))
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path

@@ -138,6 +138,9 @@ from vibepod.core.launch import (
     write_claude_stored_token as _write_claude_stored_token,
 )
 from vibepod.core.launch import (
+    x11_auth_dir as _x11_auth_dir,
+)
+from vibepod.core.launch import (
     x11_volumes_and_env as _x11_volumes_and_env,
 )
 from vibepod.core.profiles import resolve_profile
@@ -1214,7 +1217,7 @@ def run(
         if not display:
             warning("--paste-images requires DISPLAY to be set; skipping X11 forwarding")
         else:
-            x11_auth = _prepare_x11_auth(display, config_dir)
+            x11_auth = _prepare_x11_auth(display, _x11_auth_dir(config_dir))
             if x11_auth is None:
                 warning(
                     "Could not prepare an X11 auth cookie (is `xauth` installed?); "
