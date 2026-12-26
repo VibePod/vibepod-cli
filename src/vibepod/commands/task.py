@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json as _json
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection
@@ -30,6 +29,7 @@ from vibepod.core.agents import (
     validate_llm_support,
 )
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
+from vibepod.core.background import start_vp_helper
 from vibepod.core.config import get_config, get_config_root
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
 from vibepod.core.git_guard import disarm_after_exit, git_guard_mounts, start_redirect_watcher
@@ -221,22 +221,7 @@ def _parse_task_timeout(value: str) -> int | None:
 
 
 def _start_timeout_watcher(task_id: str, timeout_seconds: int) -> None:
-    subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "vibepod.cli",
-            "task",
-            "_watch-timeout",
-            task_id,
-            str(timeout_seconds),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-    )
+    start_vp_helper("task", "_watch-timeout", task_id, str(timeout_seconds))
 
 
 def _enforce_task_timeout(

@@ -720,23 +720,10 @@ def test_a_wait_the_daemon_drops_is_tried_again_but_not_forever(repo: Path) -> N
 
 
 def test_the_watcher_runs_on_its_own(repo: Path, monkeypatch) -> None:
-    spawned: list[dict] = []
-
-    def popen(command: list[str], **kwargs) -> None:
-        spawned.append({"command": command, **kwargs})
-
-    monkeypatch.setattr(git_guard.subprocess, "Popen", popen)
+    spawned: list[tuple[str, ...]] = []
+    monkeypatch.setattr(git_guard, "start_vp_helper", lambda *args: spawned.append(args))
     git_guard.start_redirect_watcher("cid123", repo)
-
-    assert spawned[0]["command"][1:] == [
-        "-m",
-        "vibepod.cli",
-        "task",
-        "_disarm-git",
-        "cid123",
-        str(repo),
-    ]
-    assert spawned[0]["start_new_session"] is True
+    assert spawned == [("task", "_disarm-git", "cid123", str(repo))]
 
 
 def test_the_watcher_command_disarms_without_a_daemon(repo: Path, tmp_path: Path) -> None:

@@ -25,12 +25,12 @@ import os
 import re
 import stat
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from vibepod.core.background import start_vp_helper
 from vibepod.core.config import _load_yaml, get_global_config_path
 from vibepod.core.docker import bind_mode
 from vibepod.utils.console import warning
@@ -531,16 +531,8 @@ def start_redirect_watcher(container_id: str, workspace: Path) -> None:
     For the containers ``vp`` does not wait for, tasks and detached runs: a ``commondir`` the
     agent leaves behind would otherwise stay until the next launch.
     """
-    command = [sys.executable, "-m", "vibepod.cli", "task", "_disarm-git", container_id]
     try:
-        subprocess.Popen(
-            [*command, str(workspace)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+        start_vp_helper("task", "_disarm-git", container_id, str(workspace))
     except OSError as exc:
         warning(
             f"Could not watch {container_id[:12]} to disarm git redirects when it exits: {exc}. "
