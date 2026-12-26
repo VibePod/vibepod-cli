@@ -471,8 +471,10 @@ def test_close_does_not_wait_past_its_deadline_for_the_thread(monkeypatch, tmp_p
     began = time.monotonic()
     relay_obj.close()  # the thread holds the polling lock while herdr hangs
     assert time.monotonic() - began < 2
-    # the second close (atexit) neither waits again nor reopens the window
+    # the second close (atexit) waits for that thread only up to EXIT_WAIT and
+    # reopens no window
     monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 30)
+    monkeypatch.setattr(herdr_relay, "EXIT_WAIT", 0.2)
     relay_obj.close()
     assert time.monotonic() - began < 2
     stuck.release.set()
@@ -623,6 +625,70 @@ def test_a_send_close_stopped_waiting_for_is_followed_by_a_release(
     assert not thread.is_alive()
     # the late report is released again, and the queued idle line never goes out
     assert log == ["caller release", "report working", "release"]
+
+
+_LATE_SEND_SCRIPT = """
+import atexit, sys, threading, time
+from pathlib import Path
+from vibepod.core import herdr_relay
+
+herdr_relay.CLOSE_TIMEOUT = 0.2
+herdr_relay.SEND_GRACE = 0.1
+log, root, pane, line = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+
+
+def note(text):
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(text + "\\n")
+
+
+entered, reported = threading.Event(), threading.Event()
+
+
+def stalled(event, timeout):
+    entered.set()
+    time.sleep(0.5)  # stalls past close()
+    note("report " + event["state"])
+    reported.set()
+    time.sleep(0.5)  # herdr has the report but has not answered yet
+    return True
+
+
+relay = herdr_relay.HerdrEventRelay(
+    pane, stalled, agent="claude", root=root, interval=0.01, release=lambda: note("release")
+)
+relay.prepare()
+atexit.register(relay.close)  # as vp run does
+with relay.host_file.open("a", encoding="utf-8") as handle:
+    handle.write(line + "\\n")
+relay.start()
+assert entered.wait(5)
+relay.close()
+note("caller release")
+assert reported.wait(5)
+# vp exits here, while the late send waits for herdr's answer
+"""
+
+
+def test_the_release_after_a_late_send_goes_out_before_the_process_exits(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "late_send.py"
+    script.write_text(_LATE_SEND_SCRIPT, encoding="utf-8")
+    log = tmp_path / "herdr.log"
+    # the vibepod sources under test, not whichever copy is installed
+    src = Path(herdr_relay.__file__).resolve().parents[2]
+    subprocess.run(
+        [sys.executable, str(script), str(log), str(tmp_path / "r"), PANE, json.dumps(_event())],
+        check=True,
+        timeout=60,
+        env={**os.environ, "PYTHONPATH": str(src)},
+    )
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "caller release",
+        "report working",
+        "release",
+    ]
 
 
 def test_no_release_follows_sends_close_waited_for(tmp_path: Path) -> None:

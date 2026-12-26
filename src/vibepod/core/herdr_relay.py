@@ -48,6 +48,9 @@ CLOSE_TIMEOUT = 5.0
 SEND_TIMEOUT = 3.0
 #: Extra seconds close() waits for a send in flight at its deadline to return.
 SEND_GRACE = 0.25
+#: Seconds a later close() (atexit) waits for a thread the first one stopped
+#: waiting for: its late send and the release after it, before the process exits.
+EXIT_WAIT = 2 * SEND_TIMEOUT
 ALLOWED_STATES = frozenset({"working", "blocked", "idle"})
 REQUIRED_FIELDS = ("pane_id", "source", "agent", "state")
 OPTIONAL_FIELDS = ("display_agent", "agent_session_id")
@@ -221,6 +224,8 @@ class HerdrEventRelay:
         self._closed = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # a thread still running when close() stopped waiting for it
+        self._late_thread: threading.Thread | None = None
         self._deadline: float | None = None
         self._drained = False
         self.forwarded = 0
@@ -260,8 +265,16 @@ class HerdrEventRelay:
         if self._deadline is None:
             self._deadline = time.monotonic() + CLOSE_TIMEOUT
         self._stop.set()
+        late = self._late_thread
+        if late is not None:
+            # a later close (atexit): the thread is a daemon, so let its late
+            # send and the release after it finish before the process exits
+            self._late_thread = None
+            late.join(timeout=EXIT_WAIT)
         if self._thread is not None:
             self._thread.join(timeout=CLOSE_TIMEOUT)
+            if self._thread.is_alive():
+                self._late_thread = self._thread
             self._thread = None
         if not self._drained:
             # lines written after the last tick, or before the relay ever started
