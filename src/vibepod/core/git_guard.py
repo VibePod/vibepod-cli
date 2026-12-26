@@ -4,7 +4,8 @@ Git runs programs that a repository's own files name: ``core.fsmonitor``, ``core
 filters and hooks, among others. The workspace is the user's working copy, so an agent that can
 write ``.git/config`` gets the host to run a command as soon as a shell prompt or an editor
 calls ``git status``. The files that decide this are therefore mounted read-only in the
-container.
+container. A ``config.worktree`` that git would read but that does not exist yet is created
+empty first, since only an existing file can be mounted.
 
 Read-only files alone are not enough. The agent could rename ``.git`` and put its own in its
 place, so each git directory, and each directory on the way to it, is also mounted onto itself:
@@ -27,8 +28,11 @@ PROTECT_ENV = "VP_PROTECT_GIT"
 # Directories git runs programs from or reads attributes in; created when missing, so that the
 # agent cannot create them itself.
 _READ_ONLY_DIRS = ("hooks", "info")
-# Files that hold or point to configuration; protected where they exist.
-_READ_ONLY_FILES = ("config", "config.worktree")
+# Files in a linked worktree's administrative directory that say where its repository is.
+_LINK_FILES = ("commondir", "gitdir")
+# Read after ``config`` by the repository and by each of its linked worktrees once
+# ``extensions.worktreeConfig`` is set.
+_WORKTREE_CONFIG = "config.worktree"
 _REMOVED_SUFFIX = ".removed-by-vibepod"
 
 
@@ -50,6 +54,34 @@ def _reject_link(path: Path) -> None:
             f"{path} is a symlink, which VibePod does not mount. Replace it with what it points "
             f"to, or launch with {PROTECT_ENV}=false if you made it yourself.",
         )
+
+
+def _reads_worktree_config(git_dir: Path) -> bool:
+    """True when git may read ``config.worktree`` files for the repository at *git_dir*.
+
+    Git takes ``extensions.worktreeConfig`` from the ``config`` file itself, never through an
+    include, so finding the name anywhere in that file errs on the safe side.
+    """
+    try:
+        return b"worktreeconfig" in (git_dir / "config").read_bytes().lower()
+    except OSError:
+        return False
+
+
+def _create_empty(path: Path) -> None:
+    """Create *path* as an empty file unless something is there already."""
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    except FileExistsError:
+        pass
+
+
+def _linked_worktrees(git_dir: Path) -> list[Path]:
+    """The entries of *git_dir*'s ``worktrees`` directory, one per linked worktree."""
+    linked = git_dir / "worktrees"
+    if linked.is_symlink() or not linked.is_dir():
+        return []
+    return sorted(linked.iterdir())
 
 
 def _submodule_dirs(dot_git: Path) -> Iterator[Path]:
@@ -87,28 +119,36 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
             if (path == dot_git or dot_git in path.parents) and (path, "rw") not in sources:
                 sources.append((path, "rw"))
 
+    def protect(path: Path, *, create: bool = False) -> None:
+        """Mount the file read-only where it exists, after creating it when *create* is set.
+
+        A missing file cannot be mounted, and the agent could create it in the directory, which
+        stays writable. The empty file means the same to git as no file.
+        """
+        _reject_link(path)
+        if create:
+            _create_empty(path)
+        if path.is_file():
+            sources.append((path, "ro"))
+
     for git_dir in _git_dirs(workspace):
         pin(git_dir)
         for name in _READ_ONLY_DIRS:
             _reject_link(git_dir / name)
             (git_dir / name).mkdir(exist_ok=True)
             sources.append((git_dir / name, "ro"))
-        for name in _READ_ONLY_FILES:
-            _reject_link(git_dir / name)
-            if (git_dir / name).is_file():
-                sources.append((git_dir / name, "ro"))
-    # Linked worktrees elsewhere on the host find their configuration through these.
-    linked = dot_git / "worktrees"
-    if linked.is_dir() and not linked.is_symlink():
-        for entry in sorted(linked.iterdir()):
+        worktree_config = _reads_worktree_config(git_dir)
+        protect(git_dir / "config")
+        protect(git_dir / _WORKTREE_CONFIG, create=worktree_config)
+        # Linked worktrees elsewhere on the host find their configuration through these.
+        for entry in _linked_worktrees(git_dir):
             _reject_link(entry)
             if not entry.is_dir():
                 continue
             pin(entry)
-            for name in ("commondir", "gitdir", "config.worktree"):
-                _reject_link(entry / name)
-                if (entry / name).is_file():
-                    sources.append((entry / name, "ro"))
+            for name in _LINK_FILES:
+                protect(entry / name)
+            protect(entry / _WORKTREE_CONFIG, create=worktree_config)
     return sources
 
 

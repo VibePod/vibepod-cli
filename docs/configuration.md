@@ -479,7 +479,10 @@ an agent could write `.git/config`, a shell prompt or editor that calls
 
 `vp run` and `vp task` therefore mount `.git/config`, `.git/hooks` and
 `.git/info` read-only, for submodules and linked worktrees too, and make sure
-the agent cannot swap the `.git` directory for its own. Commits, branches,
+the agent cannot swap the `.git` directory for its own. Once
+`extensions.worktreeConfig` is set, as `git sparse-checkout` does, git also
+reads `config.worktree` files; these are read-only as well, and VibePod creates
+missing ones empty so that the agent cannot create them. Commits, branches,
 stashes, fetches and `git worktree add` work as usual. What changes for the
 agent:
 

@@ -76,6 +76,45 @@ def test_submodules_and_linked_worktrees_are_protected_too(repo: Path) -> None:
     assert modes["/workspace/.git/worktrees/linked/gitdir"] == "ro"
 
 
+def test_a_missing_worktree_config_is_created_so_the_agent_cannot(repo: Path) -> None:
+    """With extensions.worktreeConfig set git reads config.worktree as soon as it exists."""
+    linked = repo.parent / "linked"
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
+    created = [repo / ".git" / "config.worktree", repo / ".git/worktrees/linked/config.worktree"]
+    assert not any(path.exists() for path in created)
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/.git/config.worktree"] == "ro"
+    assert modes["/workspace/.git/worktrees/linked/config.worktree"] == "ro"
+    assert [path.read_bytes() for path in created] == [b"", b""]
+    # To git an empty file is the same as none.
+    _git(repo, "status")
+    _git(linked, "status")
+
+
+def test_worktree_config_is_not_created_while_git_ignores_it(repo: Path) -> None:
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+    assert "/workspace/.git/config.worktree" not in modes
+    assert not (repo / ".git" / "config.worktree").exists()
+
+
+def test_linked_worktrees_of_submodules_are_protected_too(repo: Path) -> None:
+    module = repo / ".git" / "modules" / "a"
+    (module / "worktrees" / "wt").mkdir(parents=True)
+    (module / "HEAD").write_text("ref: refs/heads/main\n")
+    (module / "config").write_text("[extensions]\n\tworktreeConfig = true\n")
+    (module / "worktrees" / "wt" / "commondir").write_text("../..\n")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/.git/modules/a/worktrees/wt"] == "rw"
+    assert modes["/workspace/.git/modules/a/worktrees/wt/commondir"] == "ro"
+    assert modes["/workspace/.git/modules/a/worktrees/wt/config.worktree"] == "ro"
+    assert modes["/workspace/.git/modules/a/config.worktree"] == "ro"
+
+
 def test_a_linked_worktree_as_workspace_keeps_its_pointer(repo: Path) -> None:
     linked = repo.parent / "linked"
     _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
