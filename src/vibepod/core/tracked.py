@@ -22,6 +22,18 @@ _MAX_REPOSITORIES = 200
 _NAMES_AT_ONCE = 200
 
 
+def _git_program() -> str:
+    """Windows looks for a bare name in the current directory first. That is often the workspace,
+    where an agent could leave a git.exe."""
+    if os.name != "nt":
+        return "git"
+    for directory in os.get_exec_path():
+        program = Path(directory, "git.exe")
+        if program.is_absolute() and program.is_file():
+            return str(program)
+    raise FileNotFoundError("git")
+
+
 def _is_in(path: Path, directory: Path) -> bool:
     return directory in (path, *path.parents)
 
@@ -60,6 +72,7 @@ def _staged(repository: Path, git_dir: Path, files: list[Path]) -> dict[Path, by
     common = git_dir / "commondir"
     objects = (_pointer(common) or git_dir if common.is_file() else git_dir) / "objects"
     names = {file.relative_to(repository).as_posix(): file for file in files}
+    program = _git_program()
     with tempfile.TemporaryDirectory() as empty:
         # The least that git takes for a repository.
         Path(empty, "refs").mkdir()
@@ -74,7 +87,7 @@ def _staged(repository: Path, git_dir: Path, files: list[Path]) -> dict[Path, by
 
         def git(*args: str) -> bytes:
             result = subprocess.run(
-                ["git", *SAFE_CONFIG, "--literal-pathspecs", *args],
+                [program, *SAFE_CONFIG, "--literal-pathspecs", *args],
                 cwd=repository,
                 env=env,
                 capture_output=True,

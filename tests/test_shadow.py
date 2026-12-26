@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -168,6 +169,17 @@ def test_a_repository_cannot_have_a_command_run_or_stand_in_for_another(
     (workspace / ".git").rename(tmp_path / "old")
     (workspace / ".git").write_text(f"gitdir: {other}/.git\n", encoding="utf-8")
     assert _hidden(workspace) == [".env"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks in the current directory")
+def test_a_git_program_in_the_workspace_is_not_run(workspace: Path, monkeypatch) -> None:
+    _write(workspace, ".env.test")
+    _git(workspace, "init", "-q")
+    _git(workspace, "-c", "core.autocrlf=false", "add", ".env.test")
+    whoami = Path(os.environ["SystemRoot"], "System32", "whoami.exe")
+    shutil.copy(whoami, workspace / "git.exe")
+    monkeypatch.chdir(workspace)
+    assert _hidden(workspace) == []
 
 
 def test_a_worktree_of_a_repository_elsewhere_counts(workspace: Path, tmp_path: Path) -> None:
