@@ -4729,6 +4729,100 @@ def test_the_board_token_never_reaches_git(monkeypatch) -> None:
     assert worktrees.push_env()["GIT_SSH_COMMAND"] == "ssh -i key"
 
 
+def _ci_change(repo: Path, path: str) -> str:
+    """A commit on issue-7 that adds a file at `path`."""
+    git(repo, "checkout", "--quiet", "-B", "issue-7", "main")
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("on: push\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", f"Add {path}")
+    sha = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "--quiet", "main")
+    return sha
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_an_approved_commit_that_changes_ci_is_held_for_a_person(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+    allowed: bool,
+) -> None:
+    git(repo, "remote", "add", "origin", str(github))
+    handed_over(board, repo, repositoryRemoteUrl=str(github))
+    sha = _ci_change(repo, ".github/workflows/release.yml")
+    board.card("VP-1")["headSha"] = sha
+
+    worker, _ = review(
+        server,
+        FakeRunner(lambda path, prompt: (0, result_block("approve", summary="Good."))),
+        repo,
+        push_ci_changes=allowed,
+    )
+
+    [request] = board.push_requests
+    if allowed:
+        assert request["status"] == "pushed"
+        assert remote_branch(github, "issue-7") == sha
+        return
+    assert request["status"] == "failed"
+    assert ".github/workflows/release.yml" in request["error"]
+    assert "push it by hand" in request["error"]
+    assert remote_branch(github, "issue-7") is None
+    assert worker.summary.push_failed == ["issue-7"]
+
+
+@pytest.mark.parametrize(
+    ("path", "held"),
+    [
+        (".github/workflows/ci.yml", True),
+        (".github/actions/setup/action.yml", True),
+        (".gitlab-ci.yml", True),
+        ("Jenkinsfile", True),
+        (".circleci/config.yml", True),
+        # What git lists for a link or submodule in place of the directory.
+        (".gitlab", True),
+        (".github/ISSUE_TEMPLATE/bug.md", False),
+        ("docs/.github/workflows/ci.yml", False),
+        ("Jenkinsfile.md", False),
+        ("src/app.py", False),
+    ],
+)
+def test_ci_changes_names_the_ci_files_a_commit_changes(
+    repo: Path,
+    github: Path,
+    path: str,
+    held: bool,
+) -> None:
+    # The default branch has CI too: only what the commit changes counts.
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "old.yml").write_text("on: push\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", "CI")
+    git(repo, "remote", "add", "origin", str(github))
+    git(repo, "push", "--quiet", "origin", "main")
+    git(repo, "fetch", "--quiet", "origin")
+    git(repo, "remote", "set-head", "origin", "main")
+
+    assert worktrees.ci_changes(repo, _ci_change(repo, path)) == ([path] if held else [])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")
+def test_a_link_in_place_of_the_workflows_counts_as_a_ci_change(repo: Path) -> None:
+    git(repo, "checkout", "--quiet", "-B", "issue-7", "main")
+    (repo / ".github").mkdir()
+    (repo / ".github" / "workflows").symlink_to("../ci")
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", "Link")
+    assert worktrees.ci_changes(repo, "issue-7") == [".github/workflows"]
+
+
+def test_ci_changes_counts_every_ci_file_without_a_known_default_branch(repo: Path) -> None:
+    sha = _ci_change(repo, ".github/workflows/ci.yml")
+    assert worktrees.ci_changes(repo, sha) == [".github/workflows/ci.yml"]
+
+
 def test_push_helpers_push_only_forward_and_say_why_not(
     repo: Path,
     github: Path,
@@ -4858,6 +4952,19 @@ def test_vp_board_work_no_push_and_board_push_off_turn_pushing_off(
         return created[-1].options.push
 
     assert pushes("") is True
+    assert created[-1].options.push_ci_changes is False
+    pushes("", "--push-ci-changes")
+    assert created[-1].options.push_ci_changes is True
+    pushes("board:\n  push_ci_changes: true\n")
+    assert created[-1].options.push_ci_changes is True
+    # A project config, which agents can write, does not count.
+    project = tmp_path / "project"
+    (project / ".vibepod").mkdir(parents=True)
+    (project / ".vibepod" / "config.yaml").write_text("board:\n  push_ci_changes: true\n")
+    with monkeypatch.context() as inside:
+        inside.chdir(project)
+        pushes("")
+    assert created[-1].options.push_ci_changes is False
     assert pushes("", "--no-push") is False
     assert pushes("board:\n  push: false\n") is False
     assert pushes("board:\n  push: true\n") is True

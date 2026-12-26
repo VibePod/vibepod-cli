@@ -248,6 +248,8 @@ def _default_config() -> dict[str, Any]:
             "token": "",
             # Push branches when the board asks (`vp board work --no-push` turns it off).
             "push": True,
+            # Also push commits that change CI configuration (`--push-ci-changes`).
+            "push_ci_changes": False,
             # Block a task whose remote cannot be fetched (`--require-fetch`).
             "require_fetch": False,
         },

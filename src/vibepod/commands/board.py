@@ -31,7 +31,7 @@ from vibepod.core.board_worker import (
     WorkOptions,
     validate_branch_template,
 )
-from vibepod.core.config import get_config, get_config_root
+from vibepod.core.config import _load_yaml, get_config, get_config_root, get_global_config_path
 from vibepod.core.docker import DockerClientError
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.tasks import TASK_STATUS_CANCELLED, TERMINAL_TASK_STATUSES
@@ -356,6 +356,14 @@ def board_work(
             "(also board.push: false)",
         ),
     ] = False,
+    push_ci_changes: Annotated[
+        bool,
+        typer.Option(
+            "--push-ci-changes",
+            help="Also push commits that change CI configuration, such as .github/workflows, "
+            "instead of leaving them to a person (also board.push_ci_changes: true)",
+        ),
+    ] = False,
     require_fetch: Annotated[
         bool,
         typer.Option(
@@ -527,6 +535,9 @@ def board_work(
         max_attempts=max_attempts,
         usage_limit_wait_seconds=usage_wait,
         push=not no_push and _push_enabled(config),
+        # Not from the project config, which an agent's merged work may have changed.
+        push_ci_changes=push_ci_changes
+        or _board_flag(_load_yaml(get_global_config_path()), "push_ci_changes", False),
         require_fetch=require_fetch or _board_flag(config, "require_fetch", False),
     )
     runner = DockerAgentRunner(
