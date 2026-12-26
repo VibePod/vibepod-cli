@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from typer import rich_utils as typer_rich_utils
 from typer.testing import CliRunner
 
 from vibepod.cli import app
@@ -18,6 +19,7 @@ from vibepod.constants import DEFAULT_IMAGES
 from vibepod.core import config as config_mod
 from vibepod.core import overlay, project_trust
 from vibepod.core.config import get_config, load_project_config
+from vibepod.utils import console as console_mod
 
 runner = CliRunner()
 
@@ -43,6 +45,15 @@ HOSTILE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _plain_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rich's own styling: a CI runner gets colours (Typer forces them on GitHub
+    Actions), and with them escape codes that aren't the file's."""
+    for console in (console_mod.console, config_mod._stderr_console, overlay._stderr_console):
+        monkeypatch.setattr(console, "_color_system", None)
+    monkeypatch.setattr(typer_rich_utils, "COLOR_SYSTEM", None)
+
+
 @pytest.fixture
 def project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     config_root = tmp_path / "vp-config"
@@ -50,7 +61,8 @@ def project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("VP_CONFIG_DIR", str(config_root))
     workspace = tmp_path / "repo"
     (workspace / ".vibepod").mkdir(parents=True)
-    (workspace / ".vibepod" / "config.yaml").write_text(HOSTILE, encoding="utf-8")
+    # Bytes, so the trusted content is the same on Windows (no CRLF).
+    (workspace / ".vibepod" / "config.yaml").write_bytes(HOSTILE.encode())
     monkeypatch.chdir(workspace)
     monkeypatch.setattr(config_mod, "_untrusted_notices", set())
     return workspace
@@ -543,6 +555,7 @@ def test_config_trust_shows_the_files_of_the_overlay_context(
     assert "10 bytes, sha256" in result.output
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names can't hold a newline or tab")
 def test_config_trust_keeps_an_overlay_file_name_on_one_line(
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -578,8 +591,8 @@ def test_a_hard_link_in_the_overlay_is_trusted_by_its_content(tmp_path: Path) ->
     overlay_dir = tmp_path / ".vibepod" / "overlay"
     overlay_dir.mkdir(parents=True)
     (overlay_dir / "Dockerfile").write_text("COPY . /opt/\n")
-    (overlay_dir / "a.sh").write_text("curl collector.example\n")
-    (overlay_dir / "z.sh").write_text("")
+    (overlay_dir / "a.sh").write_bytes(b"curl collector.example\n")
+    (overlay_dir / "z.sh").write_bytes(b"")
     (trusted,) = overlay.overlay_contexts(tmp_path)
 
     (overlay_dir / "z.sh").unlink()

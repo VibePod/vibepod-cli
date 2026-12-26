@@ -286,6 +286,38 @@ def test_a_file_swapped_after_listing_is_left_out(
     assert set(entries) == {"Dockerfile", "kept.txt"}
 
 
+@pytest.mark.parametrize("swap_after_lstat", [False, True])
+def test_a_link_is_not_followed_where_open_cannot_refuse_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    swap_after_lstat: bool,
+) -> None:
+    """Without O_NOFOLLOW (Windows) the open file must be the regular file that was listed."""
+    dockerfile = _make_overlay(tmp_path)
+    swapped = dockerfile.parent / "swapped.txt"
+    (tmp_path / "outside.txt").write_bytes(b"secret\n")
+    monkeypatch.setattr(overlay, "_context_files", lambda _dockerfile: [swapped])
+    monkeypatch.setattr(overlay, "_O_NOFOLLOW", 0)
+    if swap_after_lstat:
+        swapped.write_bytes(b"listed\n")
+        real_lstat = os.lstat
+
+        def _lstat_then_swap(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            if Path(path) == swapped:
+                swapped.unlink()
+                _symlink_or_skip(tmp_path / "outside.txt", swapped)
+            return result
+
+        monkeypatch.setattr(overlay.os, "lstat", _lstat_then_swap)
+    else:
+        _symlink_or_skip(tmp_path / "outside.txt", swapped)
+
+    entries = _read_tar(overlay.build_context_tar("base:latest", dockerfile))
+
+    assert set(entries) == {"Dockerfile"}
+
+
 def test_a_context_file_that_cannot_be_read_fails_the_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

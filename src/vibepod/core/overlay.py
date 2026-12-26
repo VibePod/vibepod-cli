@@ -174,6 +174,9 @@ _SWAPPED_ERRNOS = frozenset(
 )
 
 
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
 def _read_regular(path: Path) -> tuple[bytes, int] | None:
     """Return the bytes and mode of *path* if it is a regular file, else None.
 
@@ -183,19 +186,26 @@ def _read_regular(path: Path) -> tuple[bytes, int] | None:
     read it (no permission, an I/O error) is raised: the snapshot would be
     incomplete, and the build and the trust preview would silently miss it.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     try:
+        # Without O_NOFOLLOW (Windows), the open file must be the one lstat
+        # saw, not the target of a link swapped in between.
+        listed = None if _O_NOFOLLOW else os.lstat(path)
+        if listed is not None and not stat.S_ISREG(listed.st_mode):
+            return None
         fd = os.open(path, flags)
     except OSError as exc:
         if exc.errno in _SWAPPED_ERRNOS:
             return None
         raise
     with os.fdopen(fd, "rb") as handle:
-        mode = os.fstat(handle.fileno()).st_mode
-        if not stat.S_ISREG(mode):
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode):
             return None
-        return handle.read(), mode
+        if listed is not None and not os.path.samestat(listed, opened):
+            return None
+        return handle.read(), opened.st_mode
 
 
 def _regular_member(name: str, data: bytes, mode: int) -> tarfile.TarInfo:
