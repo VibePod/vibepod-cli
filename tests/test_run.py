@@ -35,6 +35,14 @@ def _allow_all_dirs(monkeypatch):
     monkeypatch.setattr(run_cmd, "is_dir_allowed", lambda p: True)
 
 
+def without_brief(command: list[str]) -> list[str]:
+    """The command without the sandbox description that claude gets at each launch."""
+    if "--append-system-prompt" not in command:
+        return command
+    index = command.index("--append-system-prompt")
+    return command[:index] + command[index + 2 :]
+
+
 def test_docker_module_imports_without_posix_tty_modules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2142,7 +2150,34 @@ def test_cli_run_forwards_extra_args_to_agent_command(monkeypatch, tmp_path: Pat
     )
 
     assert result.exit_code == 0, result.output
-    assert captured["command"] == ["claude", "--model", "sonnet", "hello world"]
+    assert without_brief(captured["command"]) == ["claude", "--model", "sonnet", "hello world"]
+
+
+def test_run_gives_claude_the_sandbox_description_unless_turned_off(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict = {}
+
+    class _CapturingDockerManager(_StubDockerManager):
+        def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
+            captured.update(kwargs)
+            return super().run_agent(**kwargs)
+
+    config = _make_config()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(run_cmd, "DockerManager", _CapturingDockerManager)
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    command = captured["command"]
+    assert command[-2] == "--append-system-prompt"
+    assert "the project is mounted at /workspace (read-write)" in command[-1]
+
+    config["sandbox_brief"] = False
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert "--append-system-prompt" not in (captured["command"] or [])
 
 
 def test_auto_pull_global_triggers_pull(monkeypatch, tmp_path: Path) -> None:
@@ -2260,7 +2295,7 @@ def test_ikwid_appends_args_for_claude(monkeypatch, tmp_path: Path) -> None:
 
     run_cmd.run(agent="claude", workspace=tmp_path, detach=True, ikwid=True)
 
-    assert captured["command"] == ["claude", "--dangerously-skip-permissions"]
+    assert without_brief(captured["command"]) == ["claude", "--dangerously-skip-permissions"]
 
 
 def test_ikwid_appends_args_for_codex(monkeypatch, tmp_path: Path) -> None:
@@ -2584,7 +2619,7 @@ def test_ikwid_false_does_not_modify_command(monkeypatch, tmp_path: Path) -> Non
 
     run_cmd.run(agent="claude", workspace=tmp_path, detach=True, ikwid=False)
 
-    assert captured["command"] == ["claude"]
+    assert without_brief(captured["command"]) == ["claude"]
 
 
 @pytest.mark.parametrize("acp", [False, True])
@@ -2688,7 +2723,7 @@ def test_llm_enabled_injects_openai_env_vars(monkeypatch, tmp_path: Path) -> Non
     assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "llama3"
     assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "llama3"
     assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "llama3"
-    assert captured["command"] == ["claude", "--model", "llama3"]
+    assert without_brief(captured["command"]) == ["claude", "--model", "llama3"]
 
 
 def test_llm_enabled_injects_openai_env_vars_for_codex(monkeypatch, tmp_path: Path) -> None:
@@ -2903,7 +2938,7 @@ def test_llm_empty_model_not_injected(monkeypatch, tmp_path: Path) -> None:
     assert "ANTHROPIC_DEFAULT_OPUS_MODEL" not in env
     assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in env
     assert "ANTHROPIC_DEFAULT_HAIKU_MODEL" not in env
-    assert captured["command"] == ["claude"]
+    assert without_brief(captured["command"]) == ["claude"]
 
 
 def test_llm_per_agent_env_overrides_llm(monkeypatch, tmp_path: Path) -> None:

@@ -38,6 +38,12 @@ auto_remove: true
 # Primary Docker network created and used by VibePod
 network: vibepod-network
 
+# Tell agents at each launch what their sandbox is: what is mounted, how traffic
+# leaves, and to stop and say so when a task needs something outside it. Only
+# agents with a way to add to their system prompt get it (see Agents).
+# agents.<agent>.sandbox_brief overrides it for one agent.
+sandbox_brief: true
+
 # Log level: debug | info | warning | error
 log_level: info
 

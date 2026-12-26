@@ -85,7 +85,7 @@ def test_temporary_provider_reaches_container_and_legacy_is_preserved(
     if agent == "claude":
         assert kwargs["env"]["ANTHROPIC_API_KEY"] == "secret"
         assert kwargs["env"]["ANTHROPIC_BASE_URL"] == "https://example.com"
-        assert kwargs["command"] == (["native-entrypoint"] if with_init else []) + [
+        assert without_brief(kwargs["command"]) == (["native-entrypoint"] if with_init else []) + [
             "claude",
             "--model",
             "m",
@@ -149,8 +149,16 @@ def test_explicit_model_passthrough_wins_over_provider_default(monkeypatch, tmp_
         passthrough_args=override,
     )
     kwargs = manager.run_agent.call_args.kwargs
-    assert kwargs["command"] == ["claude", *override]
+    assert without_brief(kwargs["command"]) == ["claude", *override]
     assert kwargs["env"]["ANTHROPIC_MODEL"] == "m"
+
+
+def without_brief(command: list[str]) -> list[str]:
+    """The command without the sandbox description that claude gets at each launch."""
+    if "--append-system-prompt" not in command:
+        return command
+    index = command.index("--append-system-prompt")
+    return command[:index] + command[index + 2 :]
 
 
 def test_provider_flag_forwarded_on_run_and_shortcut(monkeypatch):

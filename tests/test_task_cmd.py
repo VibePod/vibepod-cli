@@ -47,6 +47,14 @@ def fake_ctx():
     return types.SimpleNamespace(args=[])
 
 
+def without_brief(command: list[str]) -> list[str]:
+    """The command without the sandbox description that claude gets at each launch."""
+    if "--append-system-prompt" not in command:
+        return command
+    index = command.index("--append-system-prompt")
+    return command[:index] + command[index + 2 :]
+
+
 def _make_config() -> dict:
     return {
         "default_agent": "claude",
@@ -202,7 +210,7 @@ def test_task_create_claude_builds_headless_command(monkeypatch, tmp_path, tmp_t
     task_cmd.task_create(agent="claude", prompt="do the thing", workspace=tmp_path)
 
     assert stub.run_kwargs is not None
-    assert stub.run_kwargs["command"] == ["claude", "-p", "do the thing"]
+    assert without_brief(stub.run_kwargs["command"]) == ["claude", "-p", "do the thing"]
     assert stub.run_kwargs["auto_remove"] is False
     assert stub.run_kwargs["agent"] == "claude"
 
@@ -620,7 +628,7 @@ def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(
 
     task_cmd.task_create(agent="claude", prompt="do it", workspace=tmp_path, ikwid=True)
 
-    assert stub.run_kwargs["command"] == [
+    assert without_brief(stub.run_kwargs["command"]) == [
         "claude",
         "--dangerously-skip-permissions",
         "-p",
@@ -653,7 +661,7 @@ def test_task_create_passthrough_args_appended_after_prompt(
         ],
     )
     assert result.exit_code == 0, result.output
-    assert stub.run_kwargs["command"] == [
+    assert without_brief(stub.run_kwargs["command"]) == [
         "claude",
         "-p",
         "summarize",
@@ -675,7 +683,7 @@ def test_task_run_alias_still_starts_task(monkeypatch, tmp_path, tmp_task_store)
     assert result.exit_code == 0, result.output
     assert "deprecated" in result.output
     assert stub.run_kwargs is not None
-    assert stub.run_kwargs["command"] == ["claude", "-p", "summarize"]
+    assert without_brief(stub.run_kwargs["command"]) == ["claude", "-p", "summarize"]
 
 
 def test_task_create_records_task_in_store(monkeypatch, tmp_path, tmp_task_store) -> None:
@@ -2014,3 +2022,36 @@ def test_task_create_survives_missing_image_metadata(
     assert rows[0].image_tag == "latest"
     assert rows[0].image_hash is None
     assert rows[0].agent_version is None
+
+
+def test_task_create_gives_claude_the_sandbox_description_before_the_prompt(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(agent="claude", prompt="do the thing", workspace=tmp_path, ikwid=True)
+
+    assert stub.run_kwargs is not None
+    command = stub.run_kwargs["command"]
+    assert command[:3] == ["claude", "--dangerously-skip-permissions", "--append-system-prompt"]
+    assert "You are running inside a VibePod container" in command[3]
+    # The config here turns the proxy off.
+    assert "no proxy records it" in command[3]
+    assert command[4:] == ["-p", "do the thing"]
+
+
+def test_task_create_without_the_sandbox_description(monkeypatch, tmp_path, tmp_task_store) -> None:
+    stub = _CapturingDockerManager()
+    config = _make_config()
+    config["agents"]["claude"]["sandbox_brief"] = False
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(agent="claude", prompt="do the thing", workspace=tmp_path)
+
+    assert stub.run_kwargs is not None
+    assert stub.run_kwargs["command"] == ["claude", "-p", "do the thing"]

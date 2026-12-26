@@ -150,6 +150,7 @@ from vibepod.core.provider_runtime import (
 )
 from vibepod.core.proxy_filter import remove_container_policy
 from vibepod.core.resume import show_resume_hint
+from vibepod.core.sandbox_brief import launch_brief_arguments
 from vibepod.core.session_logger import SessionLogger
 from vibepod.utils.console import error, info, last_error, route_to_stderr, success, warning
 
@@ -1118,6 +1119,29 @@ def run(
 
     if llm_command_extra and not acp:
         command = list(command or []) + llm_command_extra
+
+    # The sandbox's description, for agents that take an addition to their system prompt.
+    # Not in ACP mode, where the editor drives the agent, nor for Claude's token setup.
+    brief_args = (
+        []
+        if acp or "setup-token" in passthrough_args
+        else launch_brief_arguments(
+            spec,
+            config,
+            agent_cfg,
+            profile=active_profile,
+            strict=strict,
+            custom_volumes=custom_volumes,
+        )
+    )
+    if brief_args:
+        if command is None:
+            try:
+                command = manager.resolve_launch_command(image=image, command=spec.command)
+            except DockerClientError as exc:
+                error(str(exc))
+                raise typer.Exit(1) from exc
+        command = list(command or []) + brief_args
 
     if passthrough_args:
         if command is None:

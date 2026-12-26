@@ -37,6 +37,9 @@ class AgentSpec:
     headless_options_before_prompt: bool = False
     preview: bool = False
     web_container_port: int | None = None
+    # system_prompt_args names the option that adds text to the agent's system prompt for
+    # one launch; VibePod passes the sandbox description after it (core/sandbox_brief.py).
+    system_prompt_args: list[str] | None = None
     # acp_command replaces `command` entirely for `vp run --acp` (Zed Agent
     # Panel via the Agent Client Protocol). None means the agent does not ship
     # an ACP adapter and `--acp` aborts with the list of supported agents.
@@ -86,6 +89,7 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         },
         llm_model_args=["--model"],
         headless_prefix=["-p"],
+        system_prompt_args=["--append-system-prompt"],
         acp_command=["npx", "-y", "@agentclientprotocol/claude-agent-acp"],
     ),
     "gemini": AgentSpec(
