@@ -31,6 +31,33 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
     return path
 
 
+def _source(tmp_path: Path, name: str) -> Path:
+    """A repository with one commit to add as a submodule."""
+    source = tmp_path / f"source-{name}"
+    source.mkdir()
+    _git(source, "init", "--quiet", "-b", "main")
+    _git(source, "commit", "--quiet", "--allow-empty", "-m", "first")
+    return source
+
+
+def _add_submodule(repo: Path, source: Path, path: str) -> None:
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(source), path)
+    _git(repo, "commit", "--quiet", "-m", f"add {path}")
+
+
+def _update_submodules(repo: Path) -> None:
+    _git(
+        repo,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--quiet",
+        "--init",
+        "--recursive",
+    )
+
+
 def _modes(mounts: list[tuple[str, str, str]]) -> dict[str, str]:
     return {target: mode for _, target, mode in mounts}
 
@@ -113,6 +140,70 @@ def test_linked_worktrees_of_submodules_are_protected_too(repo: Path) -> None:
     assert modes["/workspace/.git/modules/a/worktrees/wt/commondir"] == "ro"
     assert modes["/workspace/.git/modules/a/worktrees/wt/config.worktree"] == "ro"
     assert modes["/workspace/.git/modules/a/config.worktree"] == "ro"
+
+
+def test_submodule_pointers_cannot_be_redirected(repo: Path, tmp_path: Path) -> None:
+    """Pointed at a git directory of the agent's own, the .git file would bypass the rest."""
+    outer = _source(tmp_path, "outer")
+    _add_submodule(outer, _source(tmp_path, "inner"), "vendor/b")
+    _add_submodule(repo, outer, "libs/a")
+    _update_submodules(repo)
+    assert (repo / "libs/a/vendor/b/.git").is_file()
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/libs/a/.git"] == "ro"
+    assert modes["/workspace/libs/a/vendor/b/.git"] == "ro"
+    # Each directory on the way is a mount point, so none can be swapped for one with its own .git.
+    for pinned in ("libs", "libs/a", "libs/a/vendor", "libs/a/vendor/b"):
+        assert modes[f"/workspace/{pinned}"] == "rw"
+    assert modes["/workspace/.git/modules/libs/a/modules/vendor/b/config"] == "ro"
+
+
+def test_submodule_pointers_of_a_linked_worktree_are_protected(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
+    _update_submodules(linked)
+
+    assert _modes(git_guard.git_guard_mounts(linked, ["/workspace"])) == {
+        "/workspace/.git": "ro",
+        "/workspace/libs": "rw",
+        "/workspace/libs/a": "rw",
+        "/workspace/libs/a/.git": "ro",
+    }
+
+
+def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path: Path) -> None:
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    (repo / "libs").rename(repo / "elsewhere")
+    (repo / "libs").symlink_to(repo / "elsewhere")
+    with pytest.raises(ValueError, match="symlink"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[core]\n\tworktree = ../../../libs/a\n", "../../../libs/a"),
+        ('[Core]\n  WorkTree = "../with space" ; comment\n', "../with space"),
+        ("[core] worktree = same-line # comment\n", "same-line"),
+        ('[core]\n\tworktree = "quoted \\"name\\""\n', 'quoted "name"'),
+        ("[core]\n\tworktree = first\n[core]\n\tworktree = last\n", "last"),
+        ('[core "sub"]\n\tworktree = other\n[remote]\n\tworktree = other\n', None),
+        ("[core]\n# worktree = commented\n", None),
+    ],
+)
+def test_the_submodule_working_tree_is_read_from_its_config(
+    tmp_path: Path,
+    text: str,
+    expected: str | None,
+) -> None:
+    (tmp_path / "config").write_text(text)
+    assert git_guard._config_value(tmp_path / "config", "core", "worktree") == expected
 
 
 def test_a_linked_worktree_as_workspace_keeps_its_pointer(repo: Path) -> None:

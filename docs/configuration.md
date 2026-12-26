@@ -482,9 +482,11 @@ an agent could write `.git/config`, a shell prompt or editor that calls
 the agent cannot swap the `.git` directory for its own. Once
 `extensions.worktreeConfig` is set, as `git sparse-checkout` does, git also
 reads `config.worktree` files; these are read-only as well, and VibePod creates
-missing ones empty so that the agent cannot create them. Commits, branches,
-stashes, fetches and `git worktree add` work as usual. What changes for the
-agent:
+missing ones empty so that the agent cannot create them. The `.git` file in
+each submodule's working tree, which tells git where the submodule's metadata
+is, is read-only too, and the directories that lead to it cannot be renamed or
+removed. Commits, branches, stashes, fetches and `git worktree add` work as
+usual. What changes for the agent:
 
 - `git config`, `git remote add`, `git branch -m` and `git sparse-checkout`
   fail with "could not write config file". For a commit identity the agent can
@@ -493,6 +495,9 @@ agent:
   the upstream branch.
 - Tools that install git hooks (husky, pre-commit) fail in the container; run
   them on the host.
+- Submodules cannot be moved or removed (`git mv`, `git rm`), and moving a file
+  into or out of a directory that leads to a submodule fails with "Invalid
+  cross-device link" (`mv` copies instead).
 
 For a session that needs any of this, launch with `VP_PROTECT_GIT=false`, or set
 `protect_git: false` in the global config. In `.vibepod/config.yaml` the setting
@@ -502,6 +507,12 @@ This covers the repository's own git metadata. Agents can still write other
 files that host tools run, such as `package.json` scripts, `.vscode/tasks.json`
 or a hooks directory inside the working tree that `core.hooksPath` points to.
 Look at those before you use them.
+
+An agent can also create a repository of its own anywhere in the workspace:
+git on the host uses a `.git` file or directory in a subdirectory when it runs
+there. If the agent also adds a submodule entry for that directory to the
+index, which it has to be able to write, `git status` in the top directory runs
+git there too, since it looks into every submodule.
 
 ## Session and task records
 

@@ -9,14 +9,17 @@ empty first, since only an existing file can be mounted.
 
 Read-only files alone are not enough. The agent could rename ``.git`` and put its own in its
 place, so each git directory, and each directory on the way to it, is also mounted onto itself:
-a mount point cannot be renamed or removed. And it can still add files to a git directory, which
-it must for commits. One of those, ``commondir``, sends git to another configuration, so it is
-taken out again after the run and before the next.
+a mount point cannot be renamed or removed. A submodule's working tree has a ``.git`` file that
+tells git where its git directory is; it is mounted read-only, and the directories on the way to
+it onto themselves, for the same reason. And the agent can still add files to a git directory,
+which it must for commits. One of those, ``commondir``, sends git to another configuration, so it
+is taken out again after the run and before the next.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -34,6 +37,8 @@ _LINK_FILES = ("commondir", "gitdir")
 # ``extensions.worktreeConfig`` is set.
 _WORKTREE_CONFIG = "config.worktree"
 _REMOVED_SUFFIX = ".removed-by-vibepod"
+_CONFIG_SECTION = re.compile(r'\s*\[\s*([A-Za-z0-9.-]+)\s*("(?:[^"\\]|\\.)*")?\s*\](.*)')
+_CONFIG_ENTRY = re.compile(r"\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
 
 
 def git_protected() -> bool:
@@ -76,6 +81,68 @@ def _create_empty(path: Path) -> None:
         pass
 
 
+def _config_text(raw: str) -> str:
+    """A config value as git reads it: comment cut off, quotes removed, escapes applied."""
+    value = space = ""
+    quoted = False
+    chars = iter(raw.lstrip())
+    for char in chars:
+        if not quoted and char in "#;":
+            break
+        if not quoted and char.isspace():
+            space += char  # kept only between parts of the value
+            continue
+        if char == '"':
+            quoted = not quoted
+            continue
+        if char == "\\":
+            escaped = next(chars, "")
+            char = {"n": "\n", "t": "\t", "b": "\b"}.get(escaped, escaped)
+        value += space + char
+        space = ""
+    return value
+
+
+def _config_value(path: Path, section: str, key: str) -> str | None:
+    """The value of *section*.*key* in the git config file at *path*; None when not set.
+
+    Reads the subset of git's syntax that git itself writes, and does not follow includes:
+    enough for the settings git records in a submodule's own git directory.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    current = None
+    value = None
+    for line in lines:
+        header = _CONFIG_SECTION.match(line)
+        if header:
+            current = header.group(1).lower() if header.group(2) is None else None
+            line = header.group(3)
+        entry = _CONFIG_ENTRY.match(line)
+        if entry and current == section and entry.group(1).lower() == key:
+            value = _config_text(entry.group(2) or "")
+    return value
+
+
+def _gitfile_target(dot_git: Path) -> Path | None:
+    """The git directory that a ``.git`` file names."""
+    try:
+        line = next(iter(dot_git.read_text(encoding="utf-8", errors="replace").splitlines()), "")
+    except OSError:
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    return Path(os.path.realpath(dot_git.parent / line[len("gitdir: ") :]))
+
+
+def _working_tree(git_dir: Path) -> Path | None:
+    """Where the submodule with the git directory *git_dir* is checked out."""
+    value = _config_value(git_dir / "config", "core", "worktree")
+    return Path(os.path.normpath(git_dir / value)) if value else None
+
+
 def _linked_worktrees(git_dir: Path) -> list[Path]:
     """The entries of *git_dir*'s ``worktrees`` directory, one per linked worktree."""
     linked = git_dir / "worktrees"
@@ -107,16 +174,15 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
     """What to mount over the workspace, as (host path, mode)."""
     dot_git = workspace / ".git"
     _reject_link(dot_git)
-    if dot_git.is_file():
-        # A linked worktree or submodule: the file names the git directory, which lies outside
-        # the workspace and is not mounted.
-        return [(dot_git, "ro")]
     sources: list[tuple[Path, str]] = []
 
     def pin(directory: Path) -> None:
-        """Make the directory and its parents up to .git mount points, so none can be renamed."""
+        """Mount the directory and its parents in the workspace onto themselves.
+
+        A mount point cannot be renamed, so none of them can be replaced.
+        """
         for path in reversed([directory, *directory.parents]):
-            if (path == dot_git or dot_git in path.parents) and (path, "rw") not in sources:
+            if workspace in path.parents and (path, "rw") not in sources:
                 sources.append((path, "rw"))
 
     def protect(path: Path, *, create: bool = False) -> None:
@@ -130,6 +196,31 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
             _create_empty(path)
         if path.is_file():
             sources.append((path, "ro"))
+
+    def protect_pointer(git_dir: Path) -> None:
+        """Protect the ``.git`` file that leads git from a submodule's working tree to *git_dir*.
+
+        Pointed at a git directory of the agent's own, it would bypass everything else here.
+        """
+        tree = _working_tree(git_dir)
+        if tree is None or workspace not in tree.parents:
+            return
+        pointer = tree / ".git"
+        for path in reversed([pointer, *pointer.parents]):
+            if workspace in path.parents:
+                _reject_link(path)
+        if pointer.is_file():
+            pin(tree)
+            sources.append((pointer, "ro"))
+
+    if dot_git.is_file():
+        # A linked worktree or submodule: the file names the git directory, which lies outside
+        # the workspace and is not mounted. The submodules checked out here point into it.
+        sources.append((dot_git, "ro"))
+        git_dir = _gitfile_target(dot_git)
+        for module in _submodule_dirs(git_dir) if git_dir is not None else ():
+            protect_pointer(module)
+        return sources
 
     for git_dir in _git_dirs(workspace):
         pin(git_dir)
@@ -149,6 +240,7 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
             for name in _LINK_FILES:
                 protect(entry / name)
             protect(entry / _WORKTREE_CONFIG, create=worktree_config)
+        protect_pointer(git_dir)
     return sources
 
 
