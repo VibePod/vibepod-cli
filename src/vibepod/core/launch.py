@@ -29,6 +29,8 @@ from vibepod.core.safe_files import read_regular_file, replace_file
 from vibepod.utils.console import error, warning
 
 CLAUDE_TOKEN_FILENAME = "oauth-token"
+# The stored file, with its newline. Real tokens are a small part of this.
+_CLAUDE_TOKEN_FILE_BYTES = 4096
 _CLAUDE_TOKEN_RE = re.compile(r"sk-ant-oat[A-Za-z0-9_-]+")
 
 
@@ -38,7 +40,7 @@ def claude_stored_token_path(config_dir: Path) -> Path:
 
 def is_claude_token(token: str) -> bool:
     """True for something shaped like a token from ``claude setup-token``."""
-    return _CLAUDE_TOKEN_RE.fullmatch(token) is not None
+    return len(token) < _CLAUDE_TOKEN_FILE_BYTES and bool(_CLAUDE_TOKEN_RE.fullmatch(token))
 
 
 def read_claude_stored_token(config_dir: Path) -> str | None:
@@ -49,7 +51,7 @@ def read_claude_stored_token(config_dir: Path) -> str | None:
     """
     path = claude_stored_token_path(config_dir)
     try:
-        token = read_regular_file(path, max_bytes=4096).decode("utf-8").strip()
+        token = read_regular_file(path, max_bytes=_CLAUDE_TOKEN_FILE_BYTES).decode("utf-8").strip()
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:

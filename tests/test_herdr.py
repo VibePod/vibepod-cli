@@ -1011,10 +1011,16 @@ def test_codex_notify_does_not_write_through_planted_links(
 
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX links and modes")
 def test_registration_keeps_files_readable_and_skips_dangling_links(tmp_path: Path) -> None:
-    herdr.register_claude_hooks(tmp_path)
     settings = tmp_path / "settings.json"
-    # The agent may run as another user than the one who runs vp.
-    assert settings.stat().st_mode & 0o777 == 0o644
+    # A new file gets what the umask allows.
+    for umask, mode in ((0o077, 0o600), (0o022, 0o644)):
+        settings.unlink(missing_ok=True)
+        before = os.umask(umask)
+        try:
+            herdr.register_claude_hooks(tmp_path)
+        finally:
+            os.umask(before)
+        assert settings.stat().st_mode & 0o777 == mode
 
     settings.write_text("{}", encoding="utf-8")
     settings.chmod(0o664)

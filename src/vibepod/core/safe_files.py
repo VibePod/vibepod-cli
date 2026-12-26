@@ -39,13 +39,17 @@ def read_regular_file(path: Path, *, max_bytes: int = 1 << 20) -> bytes:
     return data
 
 
-def file_mode(path: Path, default: int = 0o644) -> int:
-    """The permissions of the regular file at *path*, or *default* when there is none."""
+def file_mode(path: Path) -> int:
+    """The permissions of the regular file at *path*, or those a new file gets by the umask."""
     try:
         info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            return stat.S_IMODE(info.st_mode) & 0o777
     except FileNotFoundError:
-        return default
-    return stat.S_IMODE(info.st_mode) & 0o777 if stat.S_ISREG(info.st_mode) else default
+        pass
+    umask = os.umask(0o077)  # The only way to read it is to set it.
+    os.umask(umask)
+    return 0o666 & ~umask
 
 
 def replace_file(path: Path, data: bytes, *, mode: int = 0o600) -> None:
@@ -55,9 +59,8 @@ def replace_file(path: Path, data: bytes, *, mode: int = 0o600) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        # mkstemp makes the file 0600 whatever the umask is.
-        if mode != 0o600:
-            os.chmod(name, mode)
+        # Always: the umask applies to what mkstemp makes, too.
+        os.chmod(name, mode)
         os.replace(name, path)
     except BaseException:
         os.unlink(name)

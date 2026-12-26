@@ -95,3 +95,21 @@ def test_a_pasted_non_token_is_not_saved(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(typer.Exit):
         run_cmd._capture_claude_setup_token(tmp_path)
     assert not (tmp_path / "oauth-token").exists()
+
+
+def test_every_token_that_is_accepted_can_be_read_back(tmp_path: Path) -> None:
+    longest = "sk-ant-oat" + "a" * 4085
+    assert run_cmd._is_claude_token(longest)
+    run_cmd._write_claude_stored_token(tmp_path, longest)
+    assert run_cmd._read_claude_stored_token(tmp_path) == longest
+    assert not run_cmd._is_claude_token(longest + "a")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX modes")
+def test_the_token_is_readable_whatever_the_umask(tmp_path: Path) -> None:
+    before = os.umask(0o777)
+    try:
+        path = run_cmd._write_claude_stored_token(tmp_path, "sk-ant-oat01-x")
+    finally:
+        os.umask(before)
+    assert path.stat().st_mode & 0o777 == 0o600
