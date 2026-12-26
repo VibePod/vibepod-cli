@@ -20,6 +20,7 @@ Some agents configure local models through their own native mechanism instead:
 - **jcode** — supports Ollama, LM Studio, and custom OpenAI-compatible endpoints via `config.toml`, see [Jcode](agents/index.md#jcode-1jehuang)
 - **qwen** — any OpenAI-compatible endpoint via `OPENAI_BASE_URL` / `OPENAI_MODEL`, see [Qwen Code](agents/index.md#qwen-code-qwen)
 - **junie** — bring-your-own-key providers and LiteLLM proxies via `JUNIE_*` env vars, see [Junie](agents/index.md#junie-jetbrains)
+- **aider** — any OpenAI-compatible endpoint via `OPENAI_API_BASE` and an `openai/<model>` name, Ollama via `OLLAMA_API_BASE` and `ollama_chat/<model>`, see [Aider](agents/index.md#aider-aider-ai)
 
 ## Quick start with Ollama
 

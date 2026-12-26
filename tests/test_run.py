@@ -108,6 +108,7 @@ def test_agent_extra_volumes_for_other_agents(tmp_path: Path) -> None:
         "junie",
         "cursor",
         "warp",
+        "aider",
     ):
         assert run_cmd._agent_extra_volumes(agent, config_dir) == []
 
@@ -940,6 +941,68 @@ def test_warp_acp_is_rejected(monkeypatch, _tmp_config_root) -> None:
     monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
 
     result = CliRunner().invoke(app, ["run", "warp", "-w", str(workspace), "--acp"])
+
+    assert result.exit_code != 0
+    assert stub.run_kwargs is None
+
+
+@pytest.mark.parametrize("invocation", [["run", "aider"], ["ai"]])
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_aider_launch_preserves_state_and_forwards_arguments(
+    monkeypatch,
+    _tmp_config_root,
+    invocation,
+    ikwid,
+) -> None:
+    """Both entry points launch Aider with persisted HOME and intact arguments."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("aider", None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            *invocation,
+            "-w",
+            str(workspace),
+            "--detach",
+            *(["--ikwid"] if ikwid else []),
+            "--",
+            "--restore-chat-history",
+            "--model",
+            "sonnet",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert stub.run_kwargs is not None
+    assert stub.run_kwargs["command"] == [
+        "aider",
+        *(["--yes-always"] if ikwid else []),
+        "--restore-chat-history",
+        "--model",
+        "sonnet",
+    ]
+    assert stub.run_kwargs["config_mount_path"] == "/config"
+    assert Path(stub.run_kwargs["config_dir"]) == _tmp_config_root / "config" / "agents" / "aider"
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    # The image's pinned release must not offer a self-upgrade, and the
+    # analytics opt-in must not be asked (or answered by --yes-always).
+    assert stub.run_kwargs["env"]["AIDER_CHECK_UPDATE"] == "false"
+    assert stub.run_kwargs["env"]["AIDER_ANALYTICS"] == "false"
+
+
+def test_aider_acp_is_rejected(monkeypatch, _tmp_config_root) -> None:
+    """Aider ships no Agent Client Protocol server, so --acp must abort."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _ports_config("aider", None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(app, ["run", "aider", "-w", str(workspace), "--acp"])
 
     assert result.exit_code != 0
     assert stub.run_kwargs is None
@@ -4230,6 +4293,13 @@ def test_warp_skill_paths_use_shared_agents_dir() -> None:
     from vibepod.commands.run import _agent_skill_paths
 
     assert _agent_skill_paths("warp") == ["/config/.agents/skills"]
+
+
+def test_aider_has_no_skill_paths() -> None:
+    """Aider has no SKILL.md discovery, so no skills are mounted for it."""
+    from vibepod.commands.run import _agent_skill_paths
+
+    assert _agent_skill_paths("aider") == []
 
 
 def test_hermes_skill_paths_use_shared_agents_dir() -> None:

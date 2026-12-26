@@ -494,3 +494,26 @@ def test_warp_shortcut_runs_warp(monkeypatch) -> None:
     assert result.exit_code == 0
     assert called["agent"] == "warp"
     assert called["passthrough"] == []
+
+
+def test_aider_shortcut_runs_aider(monkeypatch) -> None:
+    called: dict[str, object] = {"agent": None, "passthrough": None}
+
+    def _fake_run(agent=None, **kwargs) -> None:  # noqa: ANN001, ANN003, ARG001
+        called["agent"] = agent
+        called["passthrough"] = list(kwargs.get("passthrough_args") or [])
+
+    monkeypatch.setattr(run_cmd, "run", _fake_run)
+
+    result = runner.invoke(app, ["ai", "--", "--model", "sonnet"])
+    assert result.exit_code == 0
+    assert called["agent"] == "aider"
+    assert called["passthrough"] == ["--model", "sonnet"]
+
+
+def test_aider_shortcut_does_not_shadow_another_command() -> None:
+    names = [command.name for command in app.registered_commands] + [
+        group.name for group in app.registered_groups
+    ]
+    assert names.count("ai") == 1
+    assert names.count("aider") == 1

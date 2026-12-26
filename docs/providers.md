@@ -280,7 +280,10 @@ this feature: its runtime prioritizes saved provider settings, ignores
 `OPENAI_BASE_URL`, and restricts keys by endpoint host, so use `hermes setup`
 inside the container (see the [Hermes notes](agents/index.md#hermes-agent-hermes-developer-preview)).
 Gemini, Copilot, Auggie, Agy, Freebuff, Vibe, dsh, Cline, Junie, Cursor, and Warp
-have no verified custom-endpoint mechanism and are rejected as well.
+have no verified custom-endpoint mechanism and are rejected as well. Aider is
+rejected too: it reaches OpenAI-compatible endpoints through its own settings
+(`OPENAI_API_BASE` and an `openai/` model name, see the
+[Aider notes](agents/index.md#aider-aider-ai)), but has no `--provider` adapter yet.
 
 Qwen, Tau, Jcode, and OpenCode follow the same temporary-launch rules as the
 first three agents: saved credentials and native configuration are never

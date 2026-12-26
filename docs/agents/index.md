@@ -25,6 +25,7 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
 | `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
+| `aider` | Aider AI | `vp ai` | `vibepod/aider:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
 resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
@@ -320,7 +321,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`, `aider`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -456,6 +457,7 @@ Use `--ikwid` to enable each agent's built-in auto-approval / permission-skip mo
 | `junie` | `--brave` |
 | `cursor` | `--force` |
 | `warp` | `--auto-approve` |
+| `aider` | `--yes-always` |
 
 Example:
 
@@ -584,6 +586,7 @@ Task mode applies a finite timeout by default: **2 hours**. Override it per task
 | `cline` | `cline --act "<prompt>"` |
 | `junie` | `junie --task "<prompt>"` |
 | `cursor` | `cursor-agent --trust -p "<prompt>"` |
+| `aider` | `aider --yes-always --message "<prompt>"` |
 
 Other agents error with a clear message; support can be added by setting `headless_prefix` (or `headless_command` for agents whose one-shot invocation differs from their interactive command) on their `AgentSpec`.
 
@@ -1634,6 +1637,131 @@ automatically.
 VibePod sets `WARP_TUI_DISABLE_AUTOUPDATE=1`. The background self-update would
 otherwise stage each new ~250 MB build into the config mount while the image
 keeps running its own pinned copy.
+
+### Aider (Aider AI)
+
+```bash
+vp run aider   # or: vp ai
+```
+
+The default image is `vibepod/aider:latest`, built from
+[`docker/aider`](https://github.com/VibePod/vibepod-agents/tree/main/docker/aider)
+in vibepod-agents. To try a local build of that image, tag it `:local`, which
+VibePod does not pull automatically:
+
+```bash
+docker build -t vibepod/aider:local docker/aider
+VP_IMAGE_AIDER=vibepod/aider:local vp run aider
+```
+
+Aider is an open-source pair-programming agent written in Python. The image
+installs one pinned `aider-chat` release from PyPI, together with git, and
+tracks new releases there. Aider talks to the model providers directly with
+your API keys; it has no account of its own. State is persisted under
+`~/.config/vibepod/agents/aider/`, mounted at `/config` inside the container
+(`HOME=/config`):
+
+| Path in container | Contents |
+|---|---|
+| `/config/.env` | API keys and other settings Aider loads on start |
+| `/config/.aider.conf.yml` | Personal config file: any command-line option, in YAML |
+| `/config/.aider.model.settings.yml`, `/config/.aider.model.metadata.json` | Custom model settings and context-window/price metadata |
+| `/config/.aider/` | OpenRouter key from the browser login (`oauth-keys.env`), analytics id, model metadata caches |
+| `/config/.gitconfig` | Optional git identity for Aider's commits |
+
+The same config, `.env` and model files in the repository root or working
+directory are read from the mounted workspace as well.
+
+**API keys and models.** Pass the key of your provider as an environment
+variable, or put it into `~/.config/vibepod/agents/aider/.env` on the host.
+Without `--model`, Aider picks a default from the first key it finds
+(Anthropic, DeepSeek, OpenAI, Gemini, Vertex AI, OpenRouter):
+
+```yaml
+agents:
+  aider:
+    env:
+      ANTHROPIC_API_KEY: sk-ant-...
+```
+
+Or per run: `vp run aider -e OPENAI_API_KEY=sk-... -- --model gpt-4o`.
+
+Without any key, Aider offers to log in to OpenRouter in the browser. That
+login waits for a callback on `localhost` inside the container, which the
+browser on the host cannot reach, so it does not complete; use an API key.
+
+**OpenAI-compatible endpoints and local models.** Set `OPENAI_API_BASE` and
+`OPENAI_API_KEY` and prefix the model with `openai/`
+(`-- --model openai/<name>`); for Ollama set `OLLAMA_API_BASE` and use
+`ollama_chat/<model>`. See [local models](../llm.md) for reaching a server on
+the host. VibePod's global `llm` settings and `--provider` do not apply to
+Aider.
+
+**Chat history stays in the project.** Aider writes `.aider.chat.history.md`,
+`.aider.input.history` and its repository map cache `.aider.tags.cache.v4` to
+the git root of the project, which is the mounted workspace, exactly as a host
+install does. VibePod leaves them there: the history belongs to the project,
+`-- --restore-chat-history` reloads the chat of the project you are in, and a
+single file on the config mount would mix the history of every project. Until
+they are ignored, Aider offers on every start to add `.aider*` (and `.env`, if
+the project has one) to `.gitignore`; `-- --no-gitignore` skips that.
+
+**Git commits.** Aider commits each change it makes (`--auto-commits`), and
+before editing a file with uncommitted changes it commits those first
+(`--dirty-commits`). Commits are made with `--no-verify`, so pre-commit hooks
+do not run unless you pass `--git-commit-verify`, and the message carries a
+`Co-authored-by: aider (<model>)` trailer. They use the identity from the
+repository's own git config or from `~/.config/vibepod/agents/aider/.gitconfig`;
+your host's global git config is not mounted. Without either, the image falls
+back to `VibePod <vibepod@users.noreply.github.com>`, which keeps Aider from
+writing its placeholder identity into the repository's `.git/config`. Turn
+commits off with `-- --no-auto-commits` or `auto-commits: false` in
+`.aider.conf.yml`. In a directory that is not a git repository Aider offers to
+create one; `-- --no-git` skips that.
+
+**IKWID mode.** `--ikwid` adds `--yes-always`, which answers every
+confirmation with yes (adding files to the chat, creating files, editing files
+outside the chat). Shell commands the model suggests always need an explicit
+yes, so with `--yes-always` they are never run; Aider has no mode that runs
+them unattended.
+
+```bash
+vp run aider --ikwid
+```
+
+**Task mode.** `vp task create aider "<prompt>"` runs
+`aider --yes-always --message "<prompt>"`: Aider sends the one message, applies
+and commits the edits, and exits. A task cannot answer confirmations, so
+`--yes-always` is always passed and `--ikwid` adds nothing. That also means a
+task adds `.aider*` to the project's `.gitignore` unless it is ignored already,
+and creates a repository in a directory that has none; pass `-- --no-gitignore`
+or `-- --no-git` to prevent either. A prompt that is a single word starting
+with `-` is read as an option. Name the files to work on after `--`, for
+example `vp task create aider "add type hints" -- src/app.py`.
+
+**Network, proxy and TLS.** Aider and the libraries it uses (litellm, httpx,
+requests) honour `HTTP_PROXY`/`HTTPS_PROXY` and the CA bundles VibePod sets
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`), so everything goes through the proxy.
+Besides the provider APIs, litellm downloads its model price and
+context-window list from `raw.githubusercontent.com` on every start, Aider
+fetches the same list at most once a day into `~/.aider/caches`, and OpenRouter
+models load `openrouter.ai/api/v1/models`. When the proxy filter blocks these,
+Aider falls back to the copy bundled with the image. On first use, the `/web`
+command downloads pandoc from GitHub into `~/bin` on the config mount to turn
+pages into Markdown; if that fails, it adds the page as HTML.
+
+VibePod sets `AIDER_CHECK_UPDATE=false` and `AIDER_ANALYTICS=false`. The
+version check would offer a pip self-upgrade of the pinned image, and the
+analytics opt-in question Aider shows to some users would block tasks, where
+`--yes-always` would answer it with yes on your behalf. Set either to `true` under `agents.aider.env` to
+turn it back on.
+
+**Resume.** Aider prints no resume hint and keeps no session store; reload the
+previous chat of the project with `vp run aider -- --restore-chat-history`.
+
+**Not available.** Aider ships no ACP server, so `vp run aider --acp` is not
+available, and it has no `SKILL.md` discovery, so `vp skills` installs are not
+mounted for it.
 
 ## Hermes Agent (`hermes`) — developer preview
 

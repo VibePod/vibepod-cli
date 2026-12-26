@@ -134,6 +134,7 @@ def test_headless_prefix_set_for_supported_agents() -> None:
     assert AGENT_SPECS["cline"].headless_prefix == ["--act"]
     assert AGENT_SPECS["junie"].headless_prefix == ["--task"]
     assert AGENT_SPECS["cursor"].headless_prefix == ["--trust", "-p"]
+    assert AGENT_SPECS["aider"].headless_prefix == ["--yes-always", "--message"]
 
 
 def test_headless_prefix_none_for_unsupported_agents() -> None:
@@ -607,6 +608,42 @@ def test_task_create_cursor_trusts_workspace_and_keeps_prompt_intact(
     ]
     assert stub.run_kwargs["env"]["HOME"] == "/config"
     assert stub.run_kwargs["env"]["NODE_USE_ENV_PROXY"] == "1"
+
+
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_task_create_aider_sends_one_message_and_answers_confirmations(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    ikwid,
+) -> None:
+    """--yes-always is always passed (a detached task cannot answer Aider's prompts).
+
+    The prompt is the value of --message, and passthrough flags follow it.
+    """
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(
+        agent="aider",
+        prompt="fix the tests",
+        workspace=tmp_path,
+        ikwid=ikwid,
+        passthrough_args=["--no-auto-commits"],
+    )
+
+    assert stub.run_kwargs["command"] == [
+        "aider",
+        *(["--yes-always"] if ikwid else []),
+        "--yes-always",
+        "--message",
+        "fix the tests",
+        "--no-auto-commits",
+    ]
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    assert stub.run_kwargs["env"]["AIDER_CHECK_UPDATE"] == "false"
+    assert stub.run_kwargs["env"]["AIDER_ANALYTICS"] == "false"
 
 
 def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(

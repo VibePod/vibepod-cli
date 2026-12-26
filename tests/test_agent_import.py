@@ -154,6 +154,7 @@ _KNOWN_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "cline": (".cline/data/settings/providers.json",),
     "junie": (".junie/secure_credentials.json",),
     "cursor": (".config/cursor/auth.json",),
+    "aider": (".aider/oauth-keys.env", ".aider.conf.yml"),
 }
 
 #: Agents that keep no credential file at all: Warp stores its login only in
@@ -817,6 +818,52 @@ def test_cursor_ide_extensions_are_not_reported(tmp_path: Path) -> None:
         ("settings", ".cursor/cli-config.json"),
     ]
     assert plan.unclassified == []
+
+
+def test_aider_import_reads_the_files_in_the_home_directory(tmp_path: Path) -> None:
+    """Aider's config and model files sit beside ~/.aider, not inside it."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".aider.conf.yml", "model: sonnet\n")
+    _write(home / ".aider.model.settings.yml", "- name: openai/local\n")
+    _write(home / ".aider.model.metadata.json", "{}")
+    _write(home / ".aider" / "oauth-keys.env", "OPENROUTER_API_KEY=x\n")
+    _write(home / ".aider" / "analytics.json", "{}")
+    _write(home / ".aider" / "installs.json", "{}")
+    _write(home / ".aider" / "caches" / "model_prices_and_context_window.json", "{}")
+    _write(home / ".env", "OPENAI_API_KEY=x\n")
+
+    plan = plan_import("aider", home, dest, DEFAULT_CATEGORIES)
+
+    # HOME is the mount, so every file keeps its home-relative path.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("models", ".aider.model.metadata.json"),
+        ("models", ".aider.model.settings.yml"),
+    ]
+    assert plan.unclassified == []
+
+    plan = plan_import("aider", home, dest, ALL_CATEGORIES)
+
+    # The config file can hold API keys; ~/.env is generic and never taken.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("credentials", ".aider.conf.yml"),
+        ("credentials", ".aider/oauth-keys.env"),
+        ("models", ".aider.model.metadata.json"),
+        ("models", ".aider.model.settings.yml"),
+        ("sessions", ".aider/analytics.json"),
+        ("sessions", ".aider/caches/model_prices_and_context_window.json"),
+        ("sessions", ".aider/installs.json"),
+    ]
+
+
+def test_scan_host_finds_aider_by_its_home_files_only(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write(home / ".env", "OPENAI_API_KEY=x\n")
+
+    assert scan_host(home) == {}
+
+    _write(home / ".aider.conf.yml", "model: sonnet\n")
+
+    assert scan_host(home) == {"aider": [home / ".aider.conf.yml"]}
 
 
 def test_junie_home_relocates_the_junie_directory(tmp_path: Path) -> None:
