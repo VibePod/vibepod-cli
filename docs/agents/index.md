@@ -25,6 +25,7 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
 | `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
+| `goose` | AAIF | `vp go` | `vibepod/goose:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
 resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
@@ -250,6 +251,7 @@ also key per-project state by cwd:
 | `copilot` | trusted folders and saved tool approvals; `--continue` likely (unverified) | `COPILOT_HOME` (moves auth too) |
 | `auggie` | `--continue` / `--resume` / `session list` | `--augment-cache-dir` flag |
 | `opencode` | only non-git projects (sessions are keyed by the repo's root commit) | `git init`, or `XDG_DATA_HOME` |
+| `goose` | `session --resume` without an ID reopens the latest session of any project | `XDG_DATA_HOME` (moves the sessions database, not the config) |
 
 Set the env var in the project's `.vibepod/config.yaml` under
 `agents.<agent>.env`, as in the Claude example above. Point it at a
@@ -320,7 +322,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`, `goose`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -456,6 +458,7 @@ Use `--ikwid` to enable each agent's built-in auto-approval / permission-skip mo
 | `junie` | `--brave` |
 | `cursor` | `--force` |
 | `warp` | `--auto-approve` |
+| `goose` | Not supported |
 
 Example:
 
@@ -584,6 +587,7 @@ Task mode applies a finite timeout by default: **2 hours**. Override it per task
 | `cline` | `cline --act "<prompt>"` |
 | `junie` | `junie --task "<prompt>"` |
 | `cursor` | `cursor-agent --trust -p "<prompt>"` |
+| `goose` | `goose run -t "<prompt>"` |
 
 Other agents error with a clear message; support can be added by setting `headless_prefix` (or `headless_command` for agents whose one-shot invocation differs from their interactive command) on their `AgentSpec`.
 
@@ -673,7 +677,7 @@ claude --resume 39bf1a93-ea1f-4b0a-a894-0a662e5a1d4e
 ```
 
 When VibePod recognizes such a hint in the session output (supported for
-Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, and Warp), it
+Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, Warp, and Goose), it
 prints the equivalent VibePod command after the agent exits:
 
 ```text
@@ -1634,6 +1638,109 @@ automatically.
 VibePod sets `WARP_TUI_DISABLE_AUTOUPDATE=1`. The background self-update would
 otherwise stage each new ~250 MB build into the config mount while the image
 keeps running its own pinned copy.
+
+### Goose (AAIF)
+
+```bash
+vp run goose   # or: vp go
+```
+
+The default image is `vibepod/goose:latest`, built from
+[`docker/goose`](https://github.com/VibePod/vibepod-agents/tree/main/docker/goose)
+in vibepod-agents. To try a local build of that image, tag it `:local`, which
+VibePod does not pull automatically:
+
+```bash
+docker build -t vibepod/goose:local docker/goose
+VP_IMAGE_GOOSE=vibepod/goose:local vp run goose
+```
+
+Goose is an open-source (Apache-2.0) agent that started at Block and is now
+part of the Agentic AI Foundation (AAIF) at the Linux Foundation; its
+repository moved to [aaif-goose/goose](https://github.com/aaif-goose/goose).
+The image installs the prebuilt Linux binary from its GitHub releases, pins one
+release and tracks new ones from the latest release. Goose works with many
+model providers using your own keys, configured inside goose, so VibePod's
+global `llm` settings and `--provider` do not apply to it.
+
+`vp run goose` starts the bare `goose` binary, and arguments after `--` are
+passed to it, so they name a subcommand (`-- session --resume`,
+`-- configure`, `-- info`). State is persisted under
+`~/.config/vibepod/agents/goose/`, mounted at `/config` inside the container
+(`HOME=/config`):
+
+| Path in container | Contents |
+|---|---|
+| `/config/.config/goose/config.yaml` | Provider, model, goose mode and extensions (MCP servers) |
+| `/config/.config/goose/secrets.yaml` | Provider API keys (mode `0600`) |
+| `/config/.config/goose/permission.yaml`, `/config/.config/goose/permissions/` | Saved tool permissions |
+| `/config/.config/goose/recipes/`, `/config/.config/goose/.goosehints`, `/config/.config/goose/memory/` | Recipes, global hints and the memory extension's notes |
+| `/config/.local/share/goose/sessions/` | Sessions database (`sessions.db`) |
+| `/config/.local/state/goose/` | Logs and input history |
+
+**Setup.** The first `vp run goose` finds no configuration and opens goose's
+provider setup (`goose configure`); goose exits when it is done, and the next
+`vp run goose` starts a session. The setup first asks whether to share
+anonymous usage data, which goose sends only if you agree. Pick **Manual
+Configuration**, choose the provider and paste its API key, then choose the
+goose mode (see IKWID below). The **OpenRouter** and **Tetrate** logins offered
+there wait for a browser callback on `localhost:3000` inside the container,
+which a browser on the host does not reach, so use an API key from those
+services with Manual Configuration instead. Run the setup again at any time:
+
+```bash
+vp run goose -- configure
+```
+
+**API keys.** VibePod sets `GOOSE_DISABLE_KEYRING=1`: a container has no OS
+keyring, so goose writes the keys to `secrets.yaml` on the config mount, where
+they persist. Goose reads its settings and keys from the environment before its
+config files, so a task can also bring its own provider:
+
+```bash
+vp task create -e GOOSE_PROVIDER=anthropic -e GOOSE_MODEL=<model> \
+  -e ANTHROPIC_API_KEY=sk-ant-... goose "Summarize the README"
+```
+
+**Proxy and TLS.** Goose honours `HTTP_PROXY`/`HTTPS_PROXY` and
+`SSL_CERT_FILE` natively, which VibePod supplies when the proxy is enabled; the
+image also appends the proxy CA to the system bundle for the commands goose
+runs. `-e GOOSE_TELEMETRY_OFF=1` turns usage data off regardless of the answer
+given during setup.
+
+**Non-interactive mode.** Task mode runs `goose run -t "<prompt>"`, and
+arguments after `--` follow the prompt. Goose reads a prompt that starts with
+`-` as an option and rejects it, so start the prompt with a word:
+
+```bash
+vp task create goose "Summarize the README"
+vp task create goose "fix the failing test" -- --max-turns 20
+```
+
+**IKWID mode.** Goose has no auto-approve flag, so `--ikwid` only prints a
+warning. It does not need one: goose's default mode, `auto`, already runs tools
+without asking. To have goose ask first, choose another mode during setup or
+per run with `-e GOOSE_MODE=approve` (every tool call) or
+`-e GOOSE_MODE=smart_approve` (only sensitive ones).
+
+**Resume.** Goose prints no resume command, but an interactive session that
+ends cleanly prints its ID (`● session closed · <id>`), and VibePod turns that
+into `vp run goose -- session --resume --session-id <id>`. Without an ID,
+`vp run goose -- session --resume` reopens the most recent session.
+
+**Editor integration.** `goose acp` is a built-in ACP server, so
+`vp run goose --acp` works in any ACP editor — see the [ACP docs](../acp.md).
+Set up a provider with `vp run goose` first; the server reuses that
+configuration.
+
+**Skills.** Goose scans `~/.agents/skills/` (as well as
+`~/.config/goose/skills/` and `~/.claude/skills/`), so skills installed via
+`vp skills` are mounted at `/config/.agents/skills/<id>` and picked up
+automatically.
+
+Goose has no background self-update. New releases arrive as new images, which
+VibePod pulls before each run, so `goose update` is not needed inside the
+container.
 
 ## Hermes Agent (`hermes`) — developer preview
 

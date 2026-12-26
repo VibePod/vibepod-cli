@@ -66,6 +66,17 @@ The CLI is interactive only (no one-shot mode, no ACP), so the spec has neither
 `headless_prefix` nor `acp_command`. `vp import warp` must never list
 `~/.local/share/keyrings`: on the host that is the user's whole login keyring.
 
+Goose's image contract is `HOME=/config` plus `GOOSE_DISABLE_KEYRING=1`, with
+state in `~/.config/goose`, `~/.local/share/goose` and `~/.local/state/goose`
+and the release binary at `/usr/local/bin/goose`. The spec launches the bare
+`goose`, which runs the provider setup while no config file exists, so the
+image must never ship an `/etc/goose/config.yaml` (any config file counts as
+configured); passthrough args name a subcommand. Goose has no auto-approve
+flag, so `ikwid_args` is unset (its `GOOSE_MODE` defaults to `auto`); tasks run
+`goose run -t <prompt>` and ACP uses `goose acp`. The resume hint is derived
+from the `● session closed · <id>` line goose prints on exit, not from a
+printed command.
+
 ## Interactive attach
 
 Windows attach is a separate code path that Linux CI only reaches through
