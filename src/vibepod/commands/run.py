@@ -31,7 +31,11 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
-from vibepod.core.git_guard import git_guard_mounts, restore_git_redirects
+from vibepod.core.git_guard import (
+    git_guard_mounts,
+    restore_git_redirects,
+    start_redirect_watcher,
+)
 from vibepod.core.herdr import (
     PANE_LABEL as _HERDR_PANE_LABEL,
 )
@@ -1182,7 +1186,8 @@ def run(
         for target in system_workspace_mounts
     )
     try:
-        extra_volumes.extend(git_guard_mounts(workspace_path, workspace_targets))
+        git_mounts = git_guard_mounts(workspace_path, workspace_targets)
+        extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
         error(f"Could not protect the workspace's git metadata: {exc}")
         raise typer.Exit(1) from exc
@@ -1419,6 +1424,9 @@ def run(
                 _release_herdr_agent(selected_agent)
                 _clear_herdr_metadata(selected_agent)
             raise typer.Exit(1)
+        if git_mounts:
+            # Nothing waits for a detached run, so a `commondir` it plants is taken out on exit.
+            start_redirect_watcher(container.id, workspace_path)
         success(f"Started {container.name}")
         return
 

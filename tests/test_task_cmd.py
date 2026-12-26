@@ -29,6 +29,7 @@ def _allow_all_dirs(monkeypatch):
         "_start_timeout_watcher",
         lambda task_id, timeout_seconds: None,
     )
+    monkeypatch.setattr(task_cmd, "start_redirect_watcher", lambda container_id, workspace: None)
 
 
 @pytest.fixture
@@ -730,6 +731,59 @@ def test_task_create_accepts_timeout_override(monkeypatch, tmp_path, tmp_task_st
 
     rows = tmp_task_store.list()
     assert launched == [(rows[0].id, 1800)]
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_task_disarms_git_redirects_when_it_exits(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    protected: bool,
+) -> None:
+    """Nothing waits for a task, so a watcher takes out the `commondir` it leaves."""
+    stub = _CapturingDockerManager()
+    started: list[tuple[str, Path]] = []
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setattr(
+        task_cmd,
+        "git_guard_mounts",
+        lambda workspace, targets, existing=(): (
+            [("/ws/.git/config", "/workspace/.git/config", "ro")] if protected else []
+        ),
+    )
+    monkeypatch.setattr(
+        task_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace: started.append((container_id, workspace)),
+    )
+
+    task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert started == ([("cid123456789012", tmp_path.resolve())] if protected else [])
+
+
+def test_the_disarm_helper_waits_for_the_task_container(monkeypatch, tmp_path) -> None:
+    looked_up: list[str] = []
+    disarmed: list[Path] = []
+
+    class _Manager:
+        def get_container(self, container_id: str):
+            looked_up.append(container_id)
+            return object()
+
+    def fake_disarm(get_container, workspace):
+        get_container()
+        disarmed.append(workspace)
+        return []
+
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    monkeypatch.setattr(task_cmd, "disarm_after_exit", fake_disarm)
+
+    task_cmd.task_disarm_git("cid123", tmp_path)
+
+    assert looked_up == ["cid123"]
+    assert disarmed == [tmp_path]
 
 
 def test_task_create_timeout_none_disables_watcher(monkeypatch, tmp_path, tmp_task_store) -> None:

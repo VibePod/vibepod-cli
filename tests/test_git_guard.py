@@ -6,6 +6,7 @@ import hashlib
 import os
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -553,6 +554,95 @@ def test_a_planted_commondir_is_disarmed(repo: Path, tmp_path: Path, capsys) -> 
     # The console wraps at its width, so a long path can break the line anywhere.
     assert "Renamed it" in " ".join(capsys.readouterr().out.split())
     assert git_guard.restore_git_redirects(repo) == []
+
+
+def test_a_redirect_planted_while_a_container_runs_is_disarmed_when_it_exits(repo: Path) -> None:
+    """Tasks and detached runs: nothing in `vp` waits for them, a watcher does."""
+    planted = repo / ".git" / "commondir"
+
+    class _Container:
+        def wait(self) -> dict[str, int]:
+            planted.write_text("../../elsewhere\n")  # the agent, before it exits
+            return {"StatusCode": 0}
+
+    assert git_guard.disarm_after_exit(_Container, repo, sleep=pytest.fail) == [planted]
+    assert not planted.exists()
+
+
+def test_a_container_that_is_gone_is_not_waited_for(repo: Path) -> None:
+    planted = repo / ".git" / "commondir"
+    planted.write_text("../../elsewhere\n")
+
+    def gone() -> None:
+        raise RuntimeError("No such container")
+
+    assert git_guard.disarm_after_exit(gone, repo, sleep=pytest.fail) == [planted]
+
+
+def test_a_wait_the_daemon_drops_is_tried_again_but_not_forever(repo: Path) -> None:
+    waits: list[int] = []
+    naps: list[float] = []
+
+    class _Container:
+        def __init__(self, fail_until: int) -> None:
+            self.fail_until = fail_until
+
+        def wait(self) -> None:
+            waits.append(1)
+            if len(waits) < self.fail_until:
+                raise ConnectionError("the daemon restarted")
+
+    git_guard.disarm_after_exit(lambda: _Container(3), repo, sleep=naps.append)
+    assert (len(waits), naps) == (3, [5.0, 5.0])
+
+    waits.clear()
+    naps.clear()
+    git_guard.disarm_after_exit(lambda: _Container(1000), repo, sleep=naps.append)
+    assert len(waits) == len(naps) == git_guard._WAIT_ATTEMPTS
+
+
+def test_the_watcher_runs_on_its_own(repo: Path, monkeypatch) -> None:
+    spawned: list[dict] = []
+
+    def popen(command: list[str], **kwargs) -> None:
+        spawned.append({"command": command, **kwargs})
+
+    monkeypatch.setattr(git_guard.subprocess, "Popen", popen)
+    git_guard.start_redirect_watcher("cid123", repo)
+
+    assert spawned[0]["command"][1:] == [
+        "-m",
+        "vibepod.cli",
+        "task",
+        "_disarm-git",
+        "cid123",
+        str(repo),
+    ]
+    assert spawned[0]["start_new_session"] is True
+
+
+def test_the_watcher_command_disarms_without_a_daemon(repo: Path, tmp_path: Path) -> None:
+    """The hidden command as the watcher runs it; with no engine to ask it disarms at once."""
+    planted = repo / ".git" / "commondir"
+    planted.write_text("../../elsewhere\n")
+    src = Path(git_guard.__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(src),
+        "DOCKER_HOST": f"unix://{tmp_path / 'no-engine.sock'}",
+        "CONTAINER_HOST": f"unix://{tmp_path / 'no-engine.sock'}",
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "vibepod.cli", "task", "_disarm-git", "cid123", str(repo)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not planted.exists()
+    assert (repo / ".git" / "commondir.removed-by-vibepod").exists()
 
 
 @pytest.mark.parametrize(

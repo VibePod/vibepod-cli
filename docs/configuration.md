@@ -491,8 +491,15 @@ is, is read-only too, and the directories that lead to it cannot be renamed or
 removed. A submodule that keeps its metadata in a `.git` directory of its own
 gets the same protection as the workspace. VibePod finds submodules in the
 index, as `git status` does, with `git ls-files` and the repository's
-fsmonitor and hooks turned off. Commits, branches, stashes, fetches and
-`git worktree add` work as usual. What changes for the agent:
+fsmonitor and hooks turned off. The agent can still create a `commondir` file
+in a git directory, which would send git on the host to a configuration of its
+choosing. VibePod renames such a file to `commondir.removed-by-vibepod` before
+each launch, with a warning, and when the agent's container exits: at the end
+of an attached `vp run`, or from a small background process for `vp task` and
+`vp run --detach`. While the agent runs,
+git on the host in that workspace can still be redirected. Commits, branches,
+stashes, fetches and `git worktree add` work as usual. What changes for the
+agent:
 
 - `git config`, `git remote add`, `git branch -m` and `git sparse-checkout`
   fail with "could not write config file". For a commit identity the agent can

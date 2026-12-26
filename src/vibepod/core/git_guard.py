@@ -16,7 +16,7 @@ it onto themselves, for the same reason. A submodule that keeps its git director
 tree gets the same protection as the workspace's own; the index says where submodules are, as it
 does for git on the host. And the agent can still add files to a git directory,
 which it must for commits. One of those, ``commondir``, sends git to another configuration, so it
-is taken out again after the run and before the next.
+is taken out again when the container exits and before the next launch.
 """
 
 from __future__ import annotations
@@ -24,8 +24,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Iterable, Iterator
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 from vibepod.core.config import _load_yaml, get_global_config_path
 from vibepod.core.docker import bind_mode
@@ -41,6 +44,9 @@ _LINK_FILES = ("commondir", "gitdir")
 # ``extensions.worktreeConfig`` is set.
 _WORKTREE_CONFIG = "config.worktree"
 _REMOVED_SUFFIX = ".removed-by-vibepod"
+# How often a wait for a container that the daemon drops is tried again, and how long apart.
+_WAIT_ATTEMPTS = 12
+_WAIT_RETRY_SECONDS = 5.0
 # As deep as git follows includes before it gives up.
 _MAX_INCLUDE_DEPTH = 10
 _CONFIG_SECTION = re.compile(r'\s*\[\s*([A-Za-z0-9.-]+)\s*("(?:[^"\\]|\\.)*")?\s*\](.*)')
@@ -481,6 +487,53 @@ def restore_git_redirects(workspace: Path) -> list[Path]:
         warning(f"Could not look for redirects in {workspace / '.git'}: {exc}")
         return []
     return _disarm_redirects(git_dirs)
+
+
+def start_redirect_watcher(container_id: str, workspace: Path) -> None:
+    """Disarm the redirects in *workspace* once the container has exited, from a process of its own.
+
+    For the containers ``vp`` does not wait for, tasks and detached runs: a ``commondir`` the
+    agent leaves behind would otherwise stay until the next launch.
+    """
+    command = [sys.executable, "-m", "vibepod.cli", "task", "_disarm-git", container_id]
+    try:
+        subprocess.Popen(
+            [*command, str(workspace)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        warning(
+            f"Could not watch {container_id[:12]} to disarm git redirects when it exits: {exc}. "
+            "The next launch in this workspace does it.",
+        )
+
+
+def disarm_after_exit(
+    get_container: Callable[[], Any],
+    workspace: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[Path]:
+    """Wait until the container that *get_container* looks up has exited, then disarm redirects.
+
+    A container that is gone, or a daemon that cannot be reached, ends the wait at once, since
+    the agent no longer runs. A wait the daemon drops is tried again a few times.
+    """
+    for _ in range(_WAIT_ATTEMPTS):
+        try:
+            container = get_container()
+        except Exception:  # removed, as by `vp task rm`, or no daemon to ask
+            break
+        try:
+            container.wait()
+            break
+        except Exception:  # the daemon dropped the wait; the container may still run
+            sleep(_WAIT_RETRY_SECONDS)
+    return restore_git_redirects(workspace)
 
 
 def _disarm_redirects(git_dirs: list[Path]) -> list[Path]:

@@ -33,6 +33,7 @@ from vibepod.core.docker import DockerClientError, DockerManager
 def _allow_all_dirs(monkeypatch):
     """Patch is_dir_allowed to return True so permission prompts don't break unrelated tests."""
     monkeypatch.setattr(run_cmd, "is_dir_allowed", lambda p: True)
+    monkeypatch.setattr(run_cmd, "start_redirect_watcher", lambda container_id, workspace: None)
 
 
 def test_docker_module_imports_without_posix_tty_modules(
@@ -4725,3 +4726,32 @@ def test_acp_with_workspace_system_path_adds_no_duplicate_mount(monkeypatch, _ac
 
     assert captured["workspace_mount_path"] == str(_acp_env)
     assert all(bind != str(_acp_env) for _, bind, _ in captured["extra_volumes"])
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_detached_run_disarms_git_redirects_when_it_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    protected: bool,
+) -> None:
+    """Nothing waits for a detached run, so a watcher takes out the `commondir` it leaves."""
+    stub = _StubDockerManager()
+    started: list[tuple[str, Path]] = []
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setattr(
+        run_cmd,
+        "git_guard_mounts",
+        lambda workspace, targets: (
+            [("/ws/.git/config", "/workspace/.git/config", "ro")] if protected else []
+        ),
+    )
+    monkeypatch.setattr(
+        run_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace: started.append((container_id, workspace)),
+    )
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert started == ([("abc123", tmp_path.resolve())] if protected else [])

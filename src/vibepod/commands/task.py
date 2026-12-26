@@ -32,7 +32,7 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.config import get_config, get_config_root
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
-from vibepod.core.git_guard import git_guard_mounts
+from vibepod.core.git_guard import disarm_after_exit, git_guard_mounts, start_redirect_watcher
 from vibepod.core.herdr import (
     PANE_LABEL,
     apply_herdr_if_enabled,
@@ -294,6 +294,15 @@ def task_watch_timeout(
 ) -> None:
     """Internal helper launched by `vp task create --timeout`."""
     _enforce_task_timeout(task_id, timeout_seconds)
+
+
+@app.command("_disarm-git", hidden=True)
+def task_disarm_git(
+    container_id: Annotated[str, typer.Argument(help="Container to wait for")],
+    workspace: Annotated[Path, typer.Argument(help="Workspace to disarm")],
+) -> None:
+    """Internal helper launched with each task and detached run in a protected workspace."""
+    disarm_after_exit(lambda: DockerManager().get_container(container_id), workspace)
 
 
 @app.command(
@@ -823,13 +832,12 @@ def launch_task(
     extra_volumes.extend(herdr_volumes)
     extra_volumes.extend(extra_mounts or [])
     try:
-        extra_volumes.extend(
-            git_guard_mounts(
-                workspace_path,
-                ["/workspace"],
-                existing=[target for _, target, _ in extra_mounts or []],
-            ),
+        git_mounts = git_guard_mounts(
+            workspace_path,
+            ["/workspace"],
+            existing=[target for _, target, _ in extra_mounts or []],
         )
+        extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
         error(f"Could not protect the workspace's git metadata: {exc}")
         raise typer.Exit(1) from exc
@@ -1016,6 +1024,9 @@ def launch_task(
             except Exception as cleanup_exc:
                 warning(f"Container {container.name} may be orphaned: {cleanup_exc}")
             raise typer.Exit(1) from exc
+        if git_mounts:
+            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit.
+            start_redirect_watcher(container.id, workspace_path)
     except BaseException:
         # A failed launch has no task lifecycle to clear its host-side report.
         # Include interruption and keep reports only once the task is persisted.
