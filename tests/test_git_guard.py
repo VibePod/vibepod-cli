@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -508,6 +510,80 @@ def test_a_link_on_the_way_to_an_included_file_is_never_mounted(
     (repo / "linked").symlink_to(tmp_path / "elsewhere")
     _git(repo, "config", "--add", "include.path", "../linked/gitconfig")
     with pytest.raises(ValueError, match="symlink"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+
+
+def _within(seconds: float, call, unblock):
+    """The result of *call*, which must not take longer than *seconds*."""
+    result: dict = {}
+
+    def target() -> None:
+        try:
+            result["value"] = call()
+        except BaseException as exc:  # handed to the test below
+            result["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        unblock()
+        thread.join(5)
+        pytest.fail("the guard waits on what a config names")
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
+def _release(fifo: Path) -> None:
+    with contextlib.suppress(OSError):
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+
+
+@pytest.mark.parametrize("kind", ["fifo", "zero"])
+def test_an_include_git_skips_cannot_stall_the_launch(
+    repo: Path,
+    tmp_path: Path,
+    kind: str,
+) -> None:
+    """Every includeIf counts, so the guard reads targets git never opens itself."""
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    target = fifo if kind == "fifo" else Path("/dev/zero")
+    _git(repo, "config", "includeIf.gitdir:/nowhere/.path", str(target))
+
+    mounts = _within(
+        10,
+        lambda: git_guard.git_guard_mounts(repo, ["/workspace"]),
+        lambda: _release(fifo),
+    )
+
+    assert "/workspace/.git/config" in _modes(mounts)
+
+
+def test_an_included_file_in_the_workspace_that_is_not_a_file_stops_the_launch(
+    repo: Path,
+) -> None:
+    """Git would read it, and the agent could put a file of its own in its place."""
+    fifo = repo / "local.gitconfig"
+    os.mkfifo(fifo)
+    _git(repo, "config", "includeIf.gitdir:/nowhere/.path", "../local.gitconfig")
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        _within(
+            10,
+            lambda: git_guard.git_guard_mounts(repo, ["/workspace"]),
+            lambda: _release(fifo),
+        )
+
+
+def test_a_config_too_large_to_read_whole_stops_the_launch(repo: Path, monkeypatch) -> None:
+    """Read in part, it could hide an include."""
+    monkeypatch.setattr(git_guard, "_MAX_CONFIG_BYTES", 512)
+    with (repo / ".git" / "config").open("a") as config:
+        config.write("# padding\n" * 60 + "[include]\n\tpath = ../local.gitconfig\n")
+
+    with pytest.raises(ValueError, match="larger than"):
         git_guard.git_guard_mounts(repo, ["/workspace"])
 
 

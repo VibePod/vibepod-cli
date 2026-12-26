@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -49,6 +50,9 @@ _WAIT_ATTEMPTS = 12
 _WAIT_RETRY_SECONDS = 5.0
 # As deep as git follows includes before it gives up.
 _MAX_INCLUDE_DEPTH = 10
+# Git config files are small. A larger one stops the launch rather than being read in part,
+# which could miss an include further in.
+_MAX_CONFIG_BYTES = 1 << 20
 _CONFIG_SECTION = re.compile(r'\s*\[\s*([A-Za-z0-9.-]+)\s*("(?:[^"\\]|\\.)*")?\s*\](.*)')
 _CONFIG_ENTRY = re.compile(r"\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
 
@@ -73,16 +77,37 @@ def _reject_link(path: Path) -> None:
         )
 
 
+def _read_text(path: Path) -> str | None:
+    """The text of the regular file at *path*; None when there is none.
+
+    The agent can name a pipe, a terminal or ``/dev/zero`` where a config file is expected, and
+    in an ``includeIf`` that git itself skips: a plain read would wait for it or never end.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read(_MAX_CONFIG_BYTES + 1)
+    if len(data) > _MAX_CONFIG_BYTES:
+        raise ValueError(f"{path} is larger than VibePod reads as git configuration")
+    return data.decode("utf-8", errors="replace")
+
+
 def _reads_worktree_config(git_dir: Path) -> bool:
     """True when git may read ``config.worktree`` files for the repository at *git_dir*.
 
     Git takes ``extensions.worktreeConfig`` from the ``config`` file itself, never through an
     include, so finding the name anywhere in that file errs on the safe side.
     """
-    try:
-        return b"worktreeconfig" in (git_dir / "config").read_bytes().lower()
-    except OSError:
-        return False
+    return "worktreeconfig" in (_read_text(git_dir / "config") or "").lower()
 
 
 def _create_empty(path: Path) -> None:
@@ -121,10 +146,7 @@ def _config_entries(path: Path) -> list[tuple[str, bool, str, str]]:
     Section and key in lower case. Reads the subset of git's syntax that people and git write,
     and does not follow includes.
     """
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
+    lines = (_read_text(path) or "").splitlines()
     entries = []
     section, subsection = None, False
     for line in lines:
@@ -194,10 +216,7 @@ def _real_path(path: Path, workspace: Path) -> Path:
 
 def _gitfile_target(dot_git: Path) -> Path | None:
     """The git directory that a ``.git`` file names."""
-    try:
-        line = next(iter(dot_git.read_text(encoding="utf-8", errors="replace").splitlines()), "")
-    except OSError:
-        return None
+    line = next(iter((_read_text(dot_git) or "").splitlines()), "")
     if not line.startswith("gitdir: "):
         return None
     return Path(os.path.realpath(dot_git.parent / line[len("gitdir: ") :]))
@@ -260,6 +279,7 @@ def _gitlinks(git_dir: Path, tree: Path, *, own_common_dir: bool) -> list[Path]:
             [*command, "ls-files", "--stage", "-z"],
             cwd=tree,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=120,
             check=False,
@@ -377,6 +397,12 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
             _create_empty(path)
         if path.is_file():
             add(path, "ro")
+        elif os.path.lexists(path):
+            # Git would read it, and the agent could put a file of its own in its place.
+            raise ValueError(
+                f"{path} is not a regular file, which VibePod cannot mount read-only. Remove "
+                f"it, or launch with {PROTECT_ENV}=false if you made it yourself.",
+            )
 
     included: set[Path] = set()
 
