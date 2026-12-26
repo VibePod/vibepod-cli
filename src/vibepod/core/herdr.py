@@ -422,12 +422,21 @@ def create_event_relay(
     None when this run does not report to a herdr pane. Nothing touches the
     disk until ``prepare()``.
     """
-    from vibepod.core.herdr_relay import HerdrEventRelay
+    from vibepod.core.herdr_relay import RELAY_SOURCE, HerdrEventRelay
 
     pane = os.environ.get("HERDR_PANE_ID")
     if not pane or not pane_reporting_enabled(config, no_herdr=no_herdr):
         return None
-    return HerdrEventRelay(pane, forward_event, agent=agent)
+    return HerdrEventRelay(
+        pane,
+        forward_event,
+        agent=agent,
+        release=lambda: socket_request(
+            "pane.release_agent",
+            {"pane_id": pane, "source": RELAY_SOURCE, "agent": agent},
+            tag="release",
+        ),
+    )
 
 
 def report_pane_metadata(agent: str) -> bool:

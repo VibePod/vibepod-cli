@@ -583,6 +583,67 @@ def test_no_send_starts_once_close_has_returned(monkeypatch, tmp_path: Path) -> 
     assert [event["state"] for event in sent] == ["working"]
 
 
+def test_a_send_close_stopped_waiting_for_is_followed_by_a_release(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(herdr_relay, "CLOSE_TIMEOUT", 0.2)
+    monkeypatch.setattr(herdr_relay, "SEND_GRACE", 0.1)
+    log: list[str] = []
+    entered = threading.Event()
+    released = threading.Event()
+
+    def _stalled(event: dict, timeout: float) -> bool:
+        # the thread stalls right before its request reaches herdr
+        entered.set()
+        released.wait(5)
+        log.append(f"report {event['state']}")
+        return True
+
+    relay_obj = HerdrEventRelay(
+        PANE,
+        _stalled,
+        agent="claude",
+        root=tmp_path / "r",
+        interval=0.01,
+        release=lambda: log.append("release"),
+    )
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")) + _line(_event("idle")))
+    relay_obj.start()
+    thread = relay_obj._thread
+    assert thread is not None
+    assert entered.wait(5)
+
+    relay_obj.close()
+    log.append("caller release")  # what vp run does once close() returns
+    released.set()
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    # the late report is released again, and the queued idle line never goes out
+    assert log == ["caller release", "report working", "release"]
+
+
+def test_no_release_follows_sends_close_waited_for(tmp_path: Path) -> None:
+    released: list[str] = []
+    relay_obj = HerdrEventRelay(
+        PANE,
+        lambda event, timeout: True,
+        agent="claude",
+        root=tmp_path / "r",
+        release=lambda: released.append("release"),
+    )
+    relay_obj.prepare()
+    _append(relay_obj, _line(_event("working")))
+    assert relay_obj.poll() == 1
+    _append(relay_obj, _line(_event("idle")))
+    relay_obj.close()  # drains the idle line itself
+
+    assert relay_obj.forwarded == 2
+    assert released == []
+
+
 def test_close_before_prepare_is_harmless(tmp_path: Path) -> None:
     HerdrEventRelay(PANE, _Recorder(), agent="claude", root=tmp_path / "relay").close()
 
@@ -685,6 +746,20 @@ def test_create_event_relay_needs_a_reporting_pane(monkeypatch, tmp_path: Path) 
     assert relay_obj.agent == "claude"
     assert relay_obj.host_dir.parent == tmp_path / "herdr-relay"
     assert not relay_obj.host_dir.exists()
+    # the release it sends after a send that close() stopped waiting for
+    requests: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        herdr,
+        "socket_request",
+        lambda method, params, *, tag, timeout=3.0: (
+            requests.append((method, params)) or (True, None)
+        ),
+    )
+    assert relay_obj._release is not None
+    relay_obj._release()
+    assert requests == [
+        ("pane.release_agent", {"pane_id": PANE, "source": "vibepod", "agent": "claude"}),
+    ]
 
 
 def test_apply_wires_events_file_when_socket_cannot_be_mounted(

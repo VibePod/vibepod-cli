@@ -198,10 +198,13 @@ class HerdrEventRelay:
         agent: str,
         root: Path | None = None,
         interval: float = POLL_INTERVAL,
+        release: Callable[[], object] | None = None,
     ) -> None:
         self.pane_id = pane_id
         self.agent = agent
         self._send = send
+        # releases the agent again after a send that close() stopped waiting for
+        self._release = release
         self._root = root or relay_root()
         self.host_dir = self._root / f"{os.getpid()}-{secrets.token_hex(4)}"
         self.host_file = self.host_dir / EVENTS_FILENAME
@@ -213,6 +216,7 @@ class HerdrEventRelay:
         self._lock = threading.Lock()
         # held for each send; once close() has taken it and set _closed, no
         # send starts any more, so none reaches herdr after the agent is released
+        # (a send close() stopped waiting for is followed by a release, see _forward)
         self._send_lock = threading.Lock()
         self._closed = False
         self._stop = threading.Event()
@@ -271,8 +275,9 @@ class HerdrEventRelay:
                     break
         if not self._closed:
             # a send in flight ends by the deadline (its timeout is cut to it);
-            # wait for it, then let no other start. A sender that ignores its
-            # timeout is not waited for past the grace, but starts nothing new.
+            # wait for it, then let no other start. A thread still in a send
+            # past the grace (a stalled thread or a sender that ignores its
+            # timeout) starts nothing new and releases the agent after it.
             left = max(0.0, self._deadline - time.monotonic())
             acquired = self._send_lock.acquire(timeout=left + SEND_GRACE)
             self._closed = True
@@ -340,7 +345,13 @@ class HerdrEventRelay:
                 timeout = min(timeout, self._deadline - time.monotonic())
                 if timeout <= 0:
                     return None
-            return self._send(event, timeout)
+            try:
+                return self._send(event, timeout)
+            finally:
+                if self._closed and self._release is not None:
+                    # close() stopped waiting for this send, so the caller may
+                    # already have released the agent: release it again after it
+                    self._release()
 
     def _reset(self, identity: tuple[int, int] | None) -> None:
         self._identity = identity
