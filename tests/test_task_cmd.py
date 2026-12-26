@@ -2014,3 +2014,32 @@ def test_task_create_survives_missing_image_metadata(
     assert rows[0].image_tag == "latest"
     assert rows[0].image_hash is None
     assert rows[0].agent_version is None
+
+
+def test_task_create_applies_resource_limits_from_flags_and_config(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    from vibepod.core.limits import ContainerLimits
+
+    stub = _CapturingDockerManager()
+    config = _make_config()
+    config["resources"] = {"memory": "8g", "cpus": 2}
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(agent="claude", prompt="x", workspace=tmp_path, pids_limit="256")
+
+    assert stub.run_kwargs is not None
+    assert stub.run_kwargs["limits"] == ContainerLimits(memory="8g", cpus=2.0, pids=256)
+
+
+def test_task_create_refuses_a_limit_it_cannot_use(monkeypatch, tmp_path, tmp_task_store) -> None:
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.task_create(agent="claude", prompt="x", workspace=tmp_path, memory="lots")
+    assert stub.run_kwargs is None

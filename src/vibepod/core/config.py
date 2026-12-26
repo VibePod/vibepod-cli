@@ -38,6 +38,10 @@ def _default_config() -> dict[str, Any]:
         "log_level": "info",
         "no_color": False,
         "selinux_relabel": False,
+        # Container limits, hardening and runtime (core/limits.py).
+        "resources": {"memory": "16g", "cpus": None, "pids": 1024},
+        "hardened": False,
+        "runtime": "",
         "agents": {
             "claude": {
                 "enabled": True,

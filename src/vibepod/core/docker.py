@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from uuid import uuid4
 
 from vibepod.constants import CONTAINER_LABEL_MANAGED, agent_ids
+from vibepod.core.limits import ContainerLimits
 
 docker: Any | None
 APIError: type[Exception]
@@ -1381,6 +1382,36 @@ class DockerManager:
         self._podman = _version_is_podman(version)
         return self._podman
 
+    def prepare_limits(self, limits: ContainerLimits) -> ContainerLimits:
+        """Checks the launch's limits against the engine: a runtime it doesn't have is an
+        error, and an engine that can't apply cgroup limits (rootless Podman on cgroup v1)
+        runs without them, with a warning."""
+        try:
+            info = self.client.info()
+        except (APIError, DockerException, AttributeError):
+            return limits
+        if not isinstance(info, dict):
+            return limits
+        runtimes = info.get("Runtimes")
+        if limits.runtime and isinstance(runtimes, dict) and runtimes:
+            if limits.runtime not in runtimes:
+                available = ", ".join(sorted(str(name) for name in runtimes))
+                raise DockerClientError(
+                    f"The container engine has no runtime '{limits.runtime}' "
+                    f"(it has: {available}). Install it, or remove the runtime setting.",
+                )
+        cgroup_v1 = str(info.get("CgroupVersion") or "") == "1"
+        has_limits = bool(limits.memory or limits.cpus or limits.pids)
+        if has_limits and cgroup_v1 and self.is_rootless_podman():
+            from vibepod.utils.console import warning
+
+            warning(
+                "Rootless Podman on cgroup v1 cannot apply memory, CPU or process limits; "
+                "starting without them.",
+            )
+            return limits.without_cgroup_limits()
+        return limits
+
     def is_rootless_podman(self) -> bool:
         """Return True for a rootless Podman engine exposed through the Docker API."""
         cached = getattr(self, "_rootless_podman", None)
@@ -1883,8 +1914,11 @@ class DockerManager:
         workspace_mount_path: str | None = None,
         start: bool = True,
         tty: bool = True,
+        limits: ContainerLimits | None = None,
     ) -> Any:
         container_name = name or f"vibepod-{agent}-{uuid4().hex[:8]}"
+        # Memory, CPU and process limits, hardening and the runtime (core/limits.py).
+        host_options = limits.host_options() if limits is not None else {}
 
         labels = {
             CONTAINER_LABEL_MANAGED: "true",
@@ -1932,6 +1966,7 @@ class DockerManager:
                     network_mode=network,
                     port_bindings=ports,
                     extra_hosts={"host.docker.internal": "host-gateway"},
+                    **host_options,
                 )
                 # docker-py validates userns_mode against Docker's enum and rejects
                 # Podman's `keep-id`, so set the Docker-compatible HostConfig field
@@ -1989,6 +2024,7 @@ class DockerManager:
                 # host-gateway mapping. Local LLM servers (Ollama, LM Studio, ...)
                 # are documented against this hostname, so map it unconditionally.
                 "extra_hosts": {"host.docker.internal": "host-gateway"},
+                **host_options,
             }
             if ports:
                 # Maps "<container_port>/tcp" -> host_port. Used to publish the

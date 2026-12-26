@@ -2145,6 +2145,25 @@ def test_cli_run_forwards_extra_args_to_agent_command(monkeypatch, tmp_path: Pat
     assert captured["command"] == ["claude", "--model", "sonnet", "hello world"]
 
 
+def test_run_passes_limits_and_shows_them_at_launch(monkeypatch, tmp_path: Path, capsys) -> None:
+    from vibepod.core.limits import ContainerLimits
+
+    captured: dict = {}
+
+    class _CapturingDockerManager(_StubDockerManager):
+        def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
+            captured.update(kwargs)
+            return super().run_agent(**kwargs)
+
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _make_config())
+    monkeypatch.setattr(run_cmd, "DockerManager", _CapturingDockerManager)
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True, memory="4g", cpus="2")
+
+    assert captured["limits"] == ContainerLimits(memory="4g", cpus=2.0, pids=1024)
+    assert "(memory 4g, 2 CPUs, 1024 processes)" in " ".join(capsys.readouterr().out.split())
+
+
 def test_auto_pull_global_triggers_pull(monkeypatch, tmp_path: Path) -> None:
     """Global auto_pull=true causes image pull on run."""
     stub = _StubDockerManager()

@@ -137,6 +137,7 @@ from vibepod.core.launch import (
 from vibepod.core.launch import (
     x11_volumes_and_env as _x11_volumes_and_env,
 )
+from vibepod.core.limits import resolve_limits
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import ProviderLaunch, prepare_launch
 from vibepod.core.provider_runtime import (
@@ -720,6 +721,38 @@ def run(
             show_default=False,
         ),
     ] = None,
+    memory: Annotated[
+        str | None,
+        typer.Option(
+            "--memory",
+            help="Memory limit, such as 16g; 0 for none (default: resources.memory, 16g)",
+            show_default=False,
+        ),
+    ] = None,
+    cpus: Annotated[
+        str | None,
+        typer.Option(
+            "--cpus",
+            help="CPU limit, such as 4 or 1.5 (default: resources.cpus, none)",
+            show_default=False,
+        ),
+    ] = None,
+    pids_limit: Annotated[
+        str | None,
+        typer.Option(
+            "--pids-limit",
+            help="Process limit; 0 for none (default: resources.pids, 1024)",
+            show_default=False,
+        ),
+    ] = None,
+    runtime: Annotated[
+        str | None,
+        typer.Option(
+            "--runtime",
+            help="OCI runtime for the container, such as runsc (default: runtime)",
+            show_default=False,
+        ),
+    ] = None,
     passthrough_args: list[str] | None = None,
     provider_names: list[str] | None = None,
 ) -> None:
@@ -817,6 +850,18 @@ def run(
         raise typer.Exit(1)
 
     agent_cfg = config.get("agents", {}).get(selected_agent, {})
+    try:
+        container_limits = resolve_limits(
+            config,
+            agent_cfg,
+            memory=memory,
+            cpus=cpus,
+            pids=pids_limit,
+            runtime=runtime,
+        )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
     # The flag replaces the resolved config list, mirroring the config chain's
     # list-replace semantics (defaults -> global -> project -> CLI), so the
     # replaced config list is never parsed or validated when the flag is given.
@@ -1006,6 +1051,14 @@ def run(
     except DockerClientError as exc:
         error(str(exc))
         raise typer.Exit(EXIT_DOCKER_NOT_RUNNING) from exc
+
+    limits_probe = getattr(manager, "prepare_limits", None)
+    if callable(limits_probe):
+        try:
+            container_limits = limits_probe(container_limits)
+        except DockerClientError as exc:
+            error(str(exc))
+            raise typer.Exit(1) from exc
 
     podman_probe = getattr(manager, "is_rootless_podman", None)
     rootless_podman = bool(podman_probe()) if callable(podman_probe) else False
@@ -1281,7 +1334,7 @@ def run(
                 (str(proxy_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(proxy_ca_dir, "ro")),
             )
 
-    info(f"Starting {selected_agent} with image {image}")
+    info(f"Starting {selected_agent} with image {image} ({container_limits.summary()})")
     container_user = rootless_user
     if not rootless_podman and spec.run_as_host_user:
         container_user = _host_user()
@@ -1318,6 +1371,7 @@ def run(
             workspace_mount_path=acp_workspace_mount,
             start=not acp,
             tty=not acp,
+            limits=container_limits,
         )
     except Exception:
         if proxy_policy_id is not None:
