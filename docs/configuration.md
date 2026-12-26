@@ -514,6 +514,11 @@ agent:
   into or out of a directory that leads to a submodule fails with "Invalid
   cross-device link" (`mv` copies instead).
 
+A writable volume of your own (`--volume`, `agents.<agent>.volumes`) that holds
+these read-only files or lies among them, such as the workspace itself or a
+directory above it, would make them writable at its own path. VibePod does not
+launch with one; mount it read-only instead.
+
 For a session that needs any of this, launch with `VP_PROTECT_GIT=false`, or set
 `protect_git: false` in the global config. In `.vibepod/config.yaml` the setting
 is ignored, since agents can write that file.

@@ -1186,7 +1186,7 @@ def run(
         for target in system_workspace_mounts
     )
     try:
-        git_mounts = git_guard_mounts(workspace_path, workspace_targets)
+        git_mounts = git_guard_mounts(workspace_path, workspace_targets, volumes=custom_volumes)
         extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:
         error(f"Could not protect the workspace's git metadata: {exc}")

@@ -700,6 +700,47 @@ def test_includes_into_a_workspace_with_its_git_directory_elsewhere_are_protecte
     assert modes["/workspace/team.gitconfig"] == "ro"
 
 
+@pytest.mark.parametrize(
+    "source",
+    ["{repo}", "{repo}/..", "{repo}/.git", "{repo}/.git/hooks", "{repo}/libs", "{repo}/team"],
+)
+def test_a_writable_volume_that_reaches_protected_files_another_way_stops_the_launch(
+    repo: Path,
+    tmp_path: Path,
+    source: str,
+) -> None:
+    """Mounted again elsewhere, the workspace's git files would be writable there."""
+    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    (repo / "team").mkdir()
+    with (repo / ".git" / "config").open("a") as config:
+        config.write("[include]\n\tpath = ../team/gitconfig\n")
+    volume = (source.format(repo=repo), "/alias", "rw,z")
+
+    with pytest.raises(ValueError, match="writable"):
+        git_guard.git_guard_mounts(repo, ["/workspace"], volumes=[volume])
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        ("{repo}", "/alias", "ro"),
+        ("{repo}/src", "/src", "rw"),
+        ("{tmp}/elsewhere", "/elsewhere", "rw"),
+        ("cache", "/cache", "rw"),
+    ],
+)
+def test_other_volumes_launch_as_before(
+    repo: Path,
+    tmp_path: Path,
+    volume: tuple[str, str, str],
+) -> None:
+    (repo / "src").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    source = volume[0].format(repo=repo, tmp=tmp_path)
+    mounts = git_guard.git_guard_mounts(repo, ["/workspace"], volumes=[(source, *volume[1:])])
+    assert _modes(mounts)["/workspace/.git/config"] == "ro"
+
+
 def test_a_directory_without_a_repository_needs_nothing(tmp_path: Path, repo: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -432,6 +433,27 @@ def test_task_create_mounts_configured_volumes(monkeypatch, tmp_path, tmp_task_s
     assert ("cache", "/cache", "rw") in extra_volumes
 
 
+def test_task_create_refuses_a_writable_volume_with_the_workspace_git_metadata(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """The project config can name volumes, and the agent can write it."""
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    stub = _CapturingDockerManager()
+    cfg = _make_config()
+    cfg["agents"]["claude"]["volumes"] = [".:/alias"]
+    monkeypatch.setattr(task_cmd, "get_config", lambda: cfg)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.task_create(agent="claude", prompt="do the thing", workspace=tmp_path)
+
+    assert stub.run_kwargs is None
+    assert tmp_task_store.list() == []
+
+
 def test_task_create_rejects_volume_over_managed_mount(
     monkeypatch,
     tmp_path,
@@ -748,7 +770,7 @@ def test_a_task_disarms_git_redirects_when_it_exits(
     monkeypatch.setattr(
         task_cmd,
         "git_guard_mounts",
-        lambda workspace, targets, existing=(): (
+        lambda workspace, targets, existing=(), volumes=(): (
             [("/ws/.git/config", "/workspace/.git/config", "ro")] if protected else []
         ),
     )

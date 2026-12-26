@@ -821,6 +821,7 @@ def launch_task(
             workspace_path,
             ["/workspace"],
             existing=[target for _, target, _ in extra_mounts or []],
+            volumes=custom_volumes,
         )
         extra_volumes.extend(git_mounts)
     except (OSError, ValueError) as exc:

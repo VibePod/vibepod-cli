@@ -1243,6 +1243,29 @@ def test_run_mounts_configured_and_flag_volumes(monkeypatch, _tmp_config_root) -
     ]
 
 
+def test_run_refuses_a_writable_volume_with_the_workspace_git_metadata(
+    monkeypatch,
+    _tmp_config_root,
+) -> None:
+    """Mounted again at another path, .git/config would be writable there."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(workspace)], check=True)
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _volumes_config(None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        ["run", "claude", "-w", str(workspace), "--detach", "-v", f"{workspace}:/alias"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "writable" in result.output
+    assert stub.run_kwargs is None
+
+
 @pytest.mark.parametrize("target", ["/workspace", "//workspace", "/workspace/"])
 def test_run_rejects_volume_over_managed_mount(monkeypatch, _tmp_config_root, target) -> None:
     workspace = _tmp_config_root / "workspace"
@@ -4742,7 +4765,7 @@ def test_a_detached_run_disarms_git_redirects_when_it_exits(
     monkeypatch.setattr(
         run_cmd,
         "git_guard_mounts",
-        lambda workspace, targets: (
+        lambda workspace, targets, volumes=(): (
             [("/ws/.git/config", "/workspace/.git/config", "ro")] if protected else []
         ),
     )

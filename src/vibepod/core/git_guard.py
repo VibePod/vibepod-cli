@@ -497,12 +497,15 @@ def git_guard_mounts(
     workspace: Path,
     targets: Iterable[str],
     existing: Iterable[str] = (),
+    *,
+    volumes: Iterable[tuple[str, str, str]] = (),
 ) -> list[tuple[str, str, str]]:
     """The bind mounts that protect the git metadata of *workspace*.
 
     *targets* are the container paths the workspace is mounted at. Those that *existing* mount
-    targets already protect, as in the clones of ``vp board work``, are left alone. Raises
-    ValueError for git metadata that cannot be mounted safely.
+    targets already protect, as in the clones of ``vp board work``, are left alone. *volumes*
+    are the user's own (source, target, mode) mounts. Raises ValueError for git metadata that
+    cannot be mounted safely, and for a writable volume that reaches it another way.
     """
     if not git_protected():
         return []
@@ -524,11 +527,35 @@ def git_guard_mounts(
         # Whatever the agent wrote into git's files, nothing from outside the workspace.
         if root not in Path(os.path.normpath(path)).parents:
             raise ValueError(f"{path} is not in the workspace {workspace}")
+    _refuse_writable_aliases(sources, volumes)
     return [
         (str(path), f"{target}/{path.relative_to(workspace).as_posix()}", bind_mode(path, mode))
         for path, mode in sources
         for target in open_targets
     ]
+
+
+def _refuse_writable_aliases(
+    sources: list[tuple[Path, str]],
+    volumes: Iterable[tuple[str, str, str]],
+) -> None:
+    """Raise ValueError for a writable volume that holds, or lies in, a read-only source.
+
+    Mounted read-only at the workspace targets only, the file would be writable at the target
+    of such a volume. The project config, which the agent can write, can name volumes too.
+    """
+    protected = [Path(os.path.realpath(path)) for path, mode in sources if mode == "ro"]
+    for source, target, mode in volumes:
+        if "ro" in mode.split(",") or not os.path.isabs(source):
+            continue  # read-only, or a named volume
+        real = Path(os.path.realpath(source))
+        for path in protected:
+            if real == path or real in path.parents or path in real.parents:
+                raise ValueError(
+                    f"the volume {source}:{target} would make {path} writable in the container. "
+                    f"Mount it read-only, or launch with {PROTECT_ENV}=false if you trust the "
+                    "agent with the workspace's git metadata.",
+                )
 
 
 def restore_git_redirects(workspace: Path) -> list[Path]:
