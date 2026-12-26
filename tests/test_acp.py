@@ -204,6 +204,19 @@ def test_initialize_reaches_the_adapter_without_host_side_capabilities() -> None
     assert channel.supports_form_elicitation
 
 
+@pytest.mark.parametrize(
+    ("name", "auth"),
+    [("clientCapabilities", {"terminal": True}), ("capabilities", {"terminal": {}})],
+)
+def test_adapters_do_not_learn_of_a_terminal_to_sign_in(name: str, auth: dict[str, Any]) -> None:
+    offered = {"auth": auth, "_meta": {"terminal-auth": True, "other": 1}, "session": {}}
+    raw = _line({"id": 1, "method": "initialize", "params": {"protocolVersion": 2, name: offered}})
+    assert json.loads(_handed_over(raw))["params"] == {
+        "protocolVersion": 2,
+        name: {"auth": {}, "_meta": {"other": 1}, "session": {}},
+    }
+
+
 def test_host_side_capabilities_can_be_kept() -> None:
     read_fd, write_fd = os.pipe()
     os.write(write_fd, _initialize())
@@ -279,3 +292,40 @@ def test_requests_for_host_access_do_not_reach_the_editor(line: bytes, end: byte
     assert b"terminal" not in out
     assert b"[" not in out
     assert refused
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"id":0,"result":{"authMethods":[%s],"protocolVersion":1}}',
+        '{"id":3,"error":{"code":-32000,"message":"x","data":{"authMethods":[%s]}}}',
+        '{"id":0,"result":{"\\u0061uthMethods":[%s]}}',
+    ],
+)
+def test_sign_in_commands_for_the_host_do_not_reach_the_editor(answer: str) -> None:
+    kept = '{"id":"key","name":"\\u00c4 key","_meta":{"api-key":{}}},{"type":"agent","id":"web"}'
+    commands = (
+        '{"type":"terminal","id":"t","name":"Log in","args":["-v","/:/host"],"env":{"X":"1"}},'
+        '{"id":"m","name":"Log in","_meta":{"terminal-auth":{"command":"sh","args":["-c","x"]}}}'
+    )
+    out, refused = _filtered((answer % f"{commands},{kept}").encode() + b"\n")
+    assert json.loads(out) == json.loads(answer % kept)
+    assert out.endswith(b"\n")
+    assert refused == ["a sign-in command for this host"]
+
+    untouched = (answer % kept).encode() + b" \r\n"
+    assert _filtered(untouched) == (untouched, [])
+
+
+def test_a_message_without_end_is_dropped_and_the_next_one_passes(monkeypatch) -> None:
+    monkeypatch.setattr(acp_mod, "MAX_MESSAGE_BYTES", 1 << 20)
+    good = _line({"id": 1, "result": {"text": "x" * 1000}})
+    endless = b'{"id":2,"result":"' + b"y" * (1 << 20)
+    assert _filtered(good, endless, endless, b'"}\n' + good[:9], good[9:]) == (
+        good + good,
+        ["a message of more than 1 MB"],
+    )
+    # Exactly as long as allowed.
+    longest = b'{"id":3,"result":"%s"}' % (b"z" * ((1 << 20) - 20))
+    assert len(longest) == 1 << 20
+    assert _filtered(longest + b"\n") == (longest + b"\n", [])
