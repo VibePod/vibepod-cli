@@ -70,6 +70,7 @@ from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import prepare_launch
 from vibepod.core.provider_runtime import WRAPPED_AGENTS, bootstrap_volume, wrap_provider_command
 from vibepod.core.proxy_filter import remove_container_policy
+from vibepod.core.shadow import shadow_mounts
 from vibepod.core.tasks import (
     TASK_STATUS_CANCELLED,
     TASK_STATUS_COMPLETED,
@@ -810,6 +811,18 @@ def launch_task(
     if provider_wrapped:
         # Mounted, not inlined: keeps the launch argv shell-safe for every image.
         extra_volumes.append(bootstrap_volume(selected))
+
+    try:
+        extra_volumes.extend(
+            shadow_mounts(
+                workspace_path,
+                ["/workspace"],
+                taken=[target for _, target, _ in custom_volumes],
+            ),
+        )
+    except (OSError, ValueError) as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
 
     socket_mount_probe = getattr(manager, "supports_host_socket_mounts", None)
     herdr_volumes, herdr_env = apply_herdr_if_enabled(

@@ -151,6 +151,7 @@ from vibepod.core.provider_runtime import (
 from vibepod.core.proxy_filter import remove_container_policy
 from vibepod.core.resume import show_resume_hint
 from vibepod.core.session_logger import SessionLogger
+from vibepod.core.shadow import shadow_mounts
 from vibepod.utils.console import error, info, last_error, route_to_stderr, success, warning
 
 # Container paths that must never be shadowed by the ACP path-parity mount of
@@ -1220,6 +1221,18 @@ def run(
             x11_vols, x11_env = _x11_volumes_and_env(display, x11_auth)
             extra_volumes.extend(x11_vols)
             merged_env.update(x11_env)
+
+    try:
+        extra_volumes.extend(
+            shadow_mounts(
+                workspace_path,
+                workspace_targets,
+                taken=[target for _, target, _ in custom_volumes],
+            ),
+        )
+    except (OSError, ValueError) as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
 
     # Checked before the proxy is provisioned so a bad target leaves nothing
     # to roll back; the proxy CA target is reserved up front for the same reason.
