@@ -448,6 +448,40 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         # It takes no prompt argument, has no print mode and ships no Agent
         # Client Protocol server.
     ),
+    "aider": AgentSpec(
+        "aider",
+        "aider-ai",
+        DEFAULT_IMAGES["aider"],
+        "aider",
+        ["aider"],
+        "/config",
+        # Aider keeps its user state under HOME: ~/.aider (OpenRouter OAuth
+        # key, analytics id, model metadata caches), ~/.aider.conf.yml and
+        # ~/.env. Chat and input history (.aider.chat.history.md,
+        # .aider.input.history) are written to the project's git root, like a
+        # host install, so --restore-chat-history resumes the right project.
+        # AIDER_CHECK_UPDATE: the image pins a release, so Aider must not offer
+        # a pip self-upgrade. AIDER_ANALYTICS: the opt-in question would block
+        # tasks, and --yes-always would answer it on the user's behalf. Both
+        # are set here as well as in the image so an image override cannot
+        # bring them back.
+        # No llm_env_map: Aider picks the provider from the model name
+        # (`openai/<model>` with OPENAI_API_BASE for compatible endpoints).
+        # requests, httpx and litellm honour HTTP(S)_PROXY and the CA bundles
+        # VibePod sets (REQUESTS_CA_BUNDLE, SSL_CERT_FILE) natively.
+        {"HOME": "/config", "AIDER_CHECK_UPDATE": "false", "AIDER_ANALYTICS": "false"},
+        # --yes-always answers every confirmation with yes, except running
+        # shell commands the model suggests: those require an explicit yes and
+        # are always declined. Aider has no mode that runs them unattended.
+        ikwid_args=["--yes-always"],
+        # `--message` sends one prompt, applies the edits and exits. A task
+        # cannot answer confirmations (add files to the chat, create files,
+        # create a git repository), so --yes-always is part of the one-shot
+        # prefix, as --trust is for cursor; shell commands still never run.
+        # The task yields `aider --yes-always --message "<prompt>"`.
+        headless_prefix=["--yes-always", "--message"],
+        # No acp_command: Aider ships no Agent Client Protocol server.
+    ),
 }
 
 _SHORTCUT_BY_AGENT = {agent: shortcut for shortcut, agent in AGENT_SHORTCUTS.items()}

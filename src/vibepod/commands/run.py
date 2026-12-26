@@ -416,7 +416,7 @@ def _agent_skill_paths(agent: str, env: Mapping[str, str] | None = None) -> list
 
     Gemini wraps skills inside an extension manifest and would need a generated
     gemini-extension.json — handled separately when we add that support.
-    Copilot CLI and Mistral Vibe have no documented SKILL.md auto-discovery.
+    Copilot CLI, Mistral Vibe and Aider have no documented SKILL.md auto-discovery.
     """
     if agent == "claude":
         return ["/claude/skills"]

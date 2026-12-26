@@ -188,6 +188,32 @@ def test_warp_spec_matches_container_contract() -> None:
     assert spec.preview is False
 
 
+def test_aider_spec_matches_container_contract() -> None:
+    spec = get_agent_spec("aider")
+    assert spec.id == "aider"
+    assert spec.provider == "aider-ai"
+    assert spec.image == DEFAULT_IMAGES["aider"]
+    assert spec.config_subdir == "aider"
+    assert spec.command == ["aider"]
+    assert spec.config_mount_path == "/config"
+    assert spec.extra_env == {
+        "HOME": "/config",
+        "AIDER_CHECK_UPDATE": "false",
+        "AIDER_ANALYTICS": "false",
+    }
+    assert spec.ikwid_args == ["--yes-always"]
+    # A task cannot answer confirmations, so one-shot runs always say yes;
+    # `--message` takes the prompt as its value.
+    assert spec.headless_prefix == ["--yes-always", "--message"]
+    assert spec.headless_prefix[-1] == "--message"
+    assert spec.headless_options_before_prompt is False
+    assert spec.headless_command is None
+    assert spec.acp_command is None
+    assert spec.llm_env_map is None
+    assert spec.llm_model_args is None
+    assert spec.preview is False
+
+
 def test_dsh_spec_matches_container_contract() -> None:
     spec = get_agent_spec("dsh")
     assert spec.id == "dsh"
@@ -263,6 +289,7 @@ def test_resolve_agent_name_accepts_short_and_full_forms() -> None:
     assert resolve_agent_name("QWEN-CLI") == "qwen"
     assert resolve_agent_name("deepseek") == "dsh"
     assert resolve_agent_name("DEEPSEEK-HARNESS") == "dsh"
+    assert resolve_agent_name("ai") == "aider"
     assert resolve_agent_name("unknown") is None
 
 
@@ -359,6 +386,7 @@ def test_agents_without_llm_env_map() -> None:
         "junie",
         "cursor",
         "warp",
+        "aider",
     ):
         spec = get_agent_spec(agent)
         assert spec.llm_env_map is None, f"{agent} should not have llm_env_map"

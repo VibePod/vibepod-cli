@@ -73,6 +73,7 @@ needs `--with-credentials` as well.
 | `junie`    | `~/.junie` (or `$JUNIE_HOME`)                          |
 | `cursor`   | `~/.cursor`, `~/.config/cursor`                        |
 | `warp`     | `~/.config/warp-terminal/cli`, `~/.warp/custom_model_routers` |
+| `aider`    | `~/.aider`, `~/.aider.conf.yml`, `~/.aider.model.settings.yml`, `~/.aider.model.metadata.json` |
 
 Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor and Warp also read skills from the
 shared `~/.agents/skills` directory, so their import copies it too (category
@@ -92,6 +93,13 @@ IDE, so `vp import cursor` copies only the CLI's own files and never the IDE's
 Warp terminal app, so `vp import warp` copies only the Agent CLI's `cli`
 subdirectory and the custom model routers. On macOS the Agent CLI keeps its
 settings in `~/.warp_cli` instead, which is not imported.
+
+Aider keeps its config and model files directly in the home directory, beside
+`~/.aider`. Copies of them in a project's git root or working directory stay
+with the project and are read from the mounted workspace. Aider also loads
+`~/.env`, but that file is not Aider's own and is never imported: put the keys
+Aider needs into `.env` in its agent directory (`~/.config/vibepod/agents/aider/`
+for the `default` profile) instead.
 
 ## Profiles
 
@@ -155,8 +163,10 @@ files under `~/.config/jcode`), Freebuff
 (`~/.config/manicode/credentials.json`), Qwen (`~/.qwen/oauth_creds.json`,
 `.env`), dsh (`~/.dsh/.credentials.yaml`) and Hermes (`~/.hermes/.env`,
 `~/.hermes/auth.json`), Cline (`~/.cline/data/settings/providers.json`), Junie
-(`~/.junie/secure_credentials.json`) and the Cursor CLI on Linux
-(`~/.config/cursor/auth.json`) do keep credentials on disk, so
+(`~/.junie/secure_credentials.json`), the Cursor CLI on Linux
+(`~/.config/cursor/auth.json`) and Aider (`~/.aider/oauth-keys.env`, the
+OpenRouter key from its browser login, and `~/.aider.conf.yml`, which can hold
+API keys) do keep credentials on disk, so
 `--with-credentials` works for them. On macOS the Cursor CLI and Junie may use
 the Keychain instead; log in inside the pod when nothing is copied. The Warp
 Agent CLI keeps its login only in the system keychain (Secret Service on Linux,

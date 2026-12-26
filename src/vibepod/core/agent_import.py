@@ -311,6 +311,26 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # Aider reads its config and model files from the home directory itself
+    # (the same names in the git root or the working directory stay with the
+    # project). ~/.env is loaded too but is not Aider's own, so it is left out.
+    "aider": (
+        ImportEntry(
+            ".aider.conf.yml",
+            ".aider.conf.yml",
+            "credentials",
+            note=(
+                "Aider's config file can hold API keys (api-key, openai-api-key, "
+                "anthropic-api-key), so it is treated as a credential."
+            ),
+        ),
+        ImportEntry(".aider.model.settings.yml", ".aider.model.settings.yml", "models"),
+        ImportEntry(".aider.model.metadata.json", ".aider.model.metadata.json", "models"),
+        ImportEntry(".aider/oauth-keys.env", ".aider/oauth-keys.env", "credentials"),
+        ImportEntry(".aider/analytics.json", ".aider/analytics.json", "sessions"),
+        ImportEntry(".aider/installs.json", ".aider/installs.json", "sessions"),
+        ImportEntry(".aider/caches", ".aider/caches", "sessions"),
+    ),
 }
 
 
@@ -365,6 +385,14 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
     "warp": (
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
+    ),
+    # Aider's config and model files sit directly in the home directory, so
+    # each one is its own root beside ~/.aider.
+    "aider": (
+        AgentRoot(".aider", ".aider"),
+        AgentRoot(".aider.conf.yml", ".aider.conf.yml"),
+        AgentRoot(".aider.model.settings.yml", ".aider.model.settings.yml"),
+        AgentRoot(".aider.model.metadata.json", ".aider.model.metadata.json"),
     ),
 }
 
