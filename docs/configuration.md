@@ -38,6 +38,28 @@ auto_remove: true
 # Primary Docker network created and used by VibePod
 network: vibepod-network
 
+# Limits for every agent container, so one agent can't use up the host.
+# agents.<agent>.resources overrides them for one agent, and --memory, --cpus and
+# --pids-limit on `vp run` and `vp task create` override both. 0 (or none) turns a
+# limit off. Rootless Podman on cgroup v1 can't apply them and starts without.
+resources:
+  memory: 16g # Docker sizes: 512m, 16g
+  cpus: none # Such as 4 or 1.5
+  pids: 1024 # Processes and threads
+
+# Drop every capability but the ones the image entrypoints need to switch to the
+# agent's user (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID), and block
+# privilege escalation (no-new-privileges). Off by default until every image is
+# checked with it; agents.<agent>.hardened turns it on or off for one agent, and
+# agents.<agent>.cap_add keeps more capabilities.
+hardened: false
+
+# The OCI runtime for agent containers, such as runsc (gVisor) or kata-runtime;
+# empty for the engine's default. --runtime overrides it, and VibePod stops with
+# an error when the engine doesn't have the runtime. For gVisor, use release
+# 20261130.0 or later: 20261019.0 to 20261109.0 had a published container escape.
+runtime: ""
+
 # Log level: debug | info | warning | error
 log_level: info
 

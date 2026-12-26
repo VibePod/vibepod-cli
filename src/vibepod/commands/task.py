@@ -66,6 +66,7 @@ from vibepod.core.launch import (
     terminal_env_defaults,
     update_container_mapping,
 )
+from vibepod.core.limits import resolve_limits
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import prepare_launch
 from vibepod.core.provider_runtime import WRAPPED_AGENTS, bootstrap_volume, wrap_provider_command
@@ -359,6 +360,38 @@ def task_create_command(
             show_default=False,
         ),
     ] = None,
+    memory: Annotated[
+        str | None,
+        typer.Option(
+            "--memory",
+            help="Memory limit, such as 16g; 0 for none (default: resources.memory, 16g)",
+            show_default=False,
+        ),
+    ] = None,
+    cpus: Annotated[
+        str | None,
+        typer.Option(
+            "--cpus",
+            help="CPU limit, such as 4 or 1.5 (default: resources.cpus, none)",
+            show_default=False,
+        ),
+    ] = None,
+    pids_limit: Annotated[
+        str | None,
+        typer.Option(
+            "--pids-limit",
+            help="Process limit; 0 for none (default: resources.pids, 1024)",
+            show_default=False,
+        ),
+    ] = None,
+    runtime: Annotated[
+        str | None,
+        typer.Option(
+            "--runtime",
+            help="OCI runtime for the container, such as runsc (default: runtime)",
+            show_default=False,
+        ),
+    ] = None,
     provider: Annotated[
         list[str] | None,
         typer.Option(
@@ -385,6 +418,10 @@ def task_create_command(
         provider_names=provider,
         passthrough_args=_context_args(ctx),
         strict_network=strict_network,
+        memory=memory,
+        cpus=cpus,
+        pids_limit=pids_limit,
+        runtime=runtime,
     )
 
 
@@ -502,6 +539,10 @@ def launch_task(
     allow_check_path: Path | None = None,
     forbidden_env_values: Collection[str] = (),
     strict_network: bool | None = None,
+    memory: str | None = None,
+    cpus: str | None = None,
+    pids_limit: str | None = None,
+    runtime: str | None = None,
 ) -> LaunchedTask:
     """Starts a headless agent task and records it, without waiting for it.
 
@@ -554,6 +595,18 @@ def launch_task(
     # fail before any interaction, and the prompt must never persist state for
     # a launch that is about to be refused.
     agent_cfg = config.get("agents", {}).get(selected, {})
+    try:
+        container_limits = resolve_limits(
+            config,
+            agent_cfg,
+            memory=memory,
+            cpus=cpus,
+            pids=pids_limit,
+            runtime=runtime,
+        )
+    except ValueError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from exc
     provider_env: dict[str, str] = {}
     provider_args: list[str] = []
     if provider_names:
@@ -916,6 +969,14 @@ def launch_task(
         if strict:
             launch_labels[STRICT_NETWORK_LABEL] = "true"
             launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
+        limits_probe = getattr(manager, "prepare_limits", None)
+        if callable(limits_probe):
+            try:
+                container_limits = limits_probe(container_limits)
+            except DockerClientError as exc:
+                error(str(exc))
+                raise typer.Exit(1) from exc
+        info(f"Limits: {container_limits.summary()}")
         try:
             container = manager.run_agent(
                 agent=selected,
@@ -936,6 +997,7 @@ def launch_task(
                 entrypoint=entrypoint,
                 userns_mode=agent_userns_mode,
                 extra_labels=launch_labels,
+                limits=container_limits,
             )
         except Exception:
             if proxy_policy_id is not None:
@@ -1068,6 +1130,10 @@ def task_create(
     passthrough_args: list[str] | None = None,
     deprecated_alias: bool = False,
     strict_network: bool | None = None,
+    memory: str | None = None,
+    cpus: str | None = None,
+    pids_limit: str | None = None,
+    runtime: str | None = None,
 ) -> None:
     """Start an agent task in the background and print its id.
 
@@ -1095,6 +1161,10 @@ def task_create(
         provider_names=provider_names,
         passthrough_args=passthrough_args,
         strict_network=strict_network,
+        memory=memory,
+        cpus=cpus,
+        pids_limit=pids_limit,
+        runtime=runtime,
     )
     record = launched.record
     container = launched.container
