@@ -431,6 +431,28 @@ def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path:
 
 
 @pytest.mark.parametrize(
+    "include",
+    [
+        b"\xef\xbb\xbf[include]\n\tpath = ../team.gitconfig\n",
+        b"[include]\n\tpath = ../team\\\n.gitconfig\n",
+        b'[include]\n\tpath = "../team"".gitconfig" ; joined\n',
+    ],
+)
+def test_includes_are_found_as_git_reads_them(repo: Path, include: bytes) -> None:
+    """A byte order mark or a continued line must not hide an include from VibePod."""
+    config = repo / ".git" / "config"
+    original = config.read_bytes()
+    marked = include.startswith(b"\xef\xbb\xbf")
+    config.write_bytes(include + original if marked else original + include)
+    (repo / "team.gitconfig").write_text("[vp]\n\tprobe = read\n")
+    assert _git(repo, "config", "vp.probe") == "read\n"
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/team.gitconfig"] == "ro"
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("[core]\n\tworktree = ../../../libs/a\n", "../../../libs/a"),
@@ -440,6 +462,9 @@ def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path:
         ("[core]\n\tworktree = first\n[core]\n\tworktree = last\n", "last"),
         ('[core "sub"]\n\tworktree = other\n[remote]\n\tworktree = other\n', None),
         ("[core]\n# worktree = commented\n", None),
+        # As git reads them: a byte order mark, and a value continued on the next line.
+        ("\ufeff[core]\n\tworktree = ../marked\n", "../marked"),
+        ("[core]\n\tworktree = ../con\\\ntinued\n", "../continued"),
     ],
 )
 def test_the_submodule_working_tree_is_read_from_its_config(

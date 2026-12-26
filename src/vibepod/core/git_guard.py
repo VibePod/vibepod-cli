@@ -21,8 +21,8 @@ is taken out again when the container exits and before the next launch.
 
 from __future__ import annotations
 
+import functools
 import os
-import re
 import stat
 import subprocess
 import time
@@ -53,8 +53,6 @@ _MAX_INCLUDE_DEPTH = 10
 # Git config files are small. A larger one stops the launch rather than being read in part,
 # which could miss an include further in.
 _MAX_CONFIG_BYTES = 1 << 20
-_CONFIG_SECTION = re.compile(r'\s*\[\s*([A-Za-z0-9.-]+)\s*("(?:[^"\\]|\\.)*")?\s*\](.*)')
-_CONFIG_ENTRY = re.compile(r"\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
 
 
 def git_protected() -> bool:
@@ -77,8 +75,8 @@ def _reject_link(path: Path) -> None:
         )
 
 
-def _read_text(path: Path) -> str | None:
-    """The text of the regular file at *path*; None when there is none.
+def _read_bytes(path: Path) -> bytes | None:
+    """The content of the regular file at *path*; None when there is none.
 
     The agent can name a pipe, a terminal or ``/dev/zero`` where a config file is expected, and
     in an ``includeIf`` that git itself skips: a plain read would wait for it or never end.
@@ -98,7 +96,12 @@ def _read_text(path: Path) -> str | None:
         data = handle.read(_MAX_CONFIG_BYTES + 1)
     if len(data) > _MAX_CONFIG_BYTES:
         raise ValueError(f"{path} is larger than VibePod reads as git configuration")
-    return data.decode("utf-8", errors="replace")
+    return data
+
+
+def _read_text(path: Path) -> str | None:
+    data = _read_bytes(path)
+    return None if data is None else data.decode("utf-8", errors="replace")
 
 
 def _reads_worktree_config(git_dir: Path) -> bool:
@@ -118,47 +121,48 @@ def _create_empty(path: Path) -> None:
         pass
 
 
-def _config_text(raw: str) -> str:
-    """A config value as git reads it: comment cut off, quotes removed, escapes applied."""
-    value = space = ""
-    quoted = False
-    chars = iter(raw.lstrip())
-    for char in chars:
-        if not quoted and char in "#;":
-            break
-        if not quoted and char.isspace():
-            space += char  # kept only between parts of the value
-            continue
-        if char == '"':
-            quoted = not quoted
-            continue
-        if char == "\\":
-            escaped = next(chars, "")
-            char = {"n": "\n", "t": "\t", "b": "\b"}.get(escaped, escaped)
-        value += space + char
-        space = ""
-    return value
+@functools.lru_cache(maxsize=128)
+def _parse_config(data: bytes) -> tuple[tuple[str, bool, str, str], ...]:
+    """(section, has a subsection, key, value) of each setting in the git config *data*.
 
-
-def _config_entries(path: Path) -> list[tuple[str, bool, str, str]]:
-    """(section, has a subsection, key, value) of each setting in the git config file at *path*.
-
-    Section and key in lower case. Reads the subset of git's syntax that people and git write,
-    and does not follow includes.
+    Git reads it, so that a byte order mark, a continued line or quoting means what it means
+    to git on the host. Includes are not followed. Empty when git is not installed or cannot
+    read the file: then git on the host never gets past it either.
     """
-    lines = (_read_text(path) or "").splitlines()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    try:
+        result = subprocess.run(
+            ["git", "config", "--file", "-", "--no-includes", "--list", "-z"],
+            input=data,
+            cwd=os.path.abspath(os.sep),
+            env=env,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except FileNotFoundError:
+        return ()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Could not read git configuration: {exc}") from exc
+    if result.returncode != 0:
+        return ()
     entries = []
-    section, subsection = None, False
-    for line in lines:
-        header = _CONFIG_SECTION.match(line)
-        if header:
-            section, subsection = header.group(1).lower(), header.group(2) is not None
-            line = header.group(3)
-        entry = _CONFIG_ENTRY.match(line)
-        if entry and section is not None:
-            value = _config_text(entry.group(2) or "")
-            entries.append((section, subsection, entry.group(1).lower(), value))
-    return entries
+    for record in result.stdout.split(b"\0"):
+        if not record:
+            continue
+        key, _, value = record.partition(b"\n")
+        # section[.subsection].key; git gives section and key in lower case.
+        section, _, rest = os.fsdecode(key).partition(".")
+        entry = rest.rpartition(".")[2]
+        entries.append((section.lower(), "." in rest, entry.lower(), os.fsdecode(value)))
+    return tuple(entries)
+
+
+def _config_entries(path: Path) -> tuple[tuple[str, bool, str, str], ...]:
+    """The settings in the git config file at *path*, as :func:`_parse_config` gives them."""
+    data = _read_bytes(path)
+    return _parse_config(data) if data else ()
 
 
 def _config_value(path: Path, section: str, key: str) -> str | None:
