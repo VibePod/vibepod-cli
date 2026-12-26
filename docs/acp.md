@@ -6,7 +6,9 @@ or client with ACP support can launch `vp run <agent> --acp` as a subprocess
 and embed the containerized agent directly in its AI panel — instead of only
 the integrated terminal. Everything that makes a VibePod run what it is —
 container isolation, profiles, project overlays, the MITM proxy and local
-metric collection — stays active.
+metric collection — stays active. See
+[File access stays in the container](#file-access-stays-in-the-container) for
+what `vp` takes out of the editor's offer to keep it that way.
 
 ## Supported agents
 
@@ -207,7 +209,36 @@ phase: `vp` holds the editor's `initialize` request, sends
 remember" adds the directory to the allow list, "Allow this run only" mounts
 it without persisting, "Do not allow" aborts. The bytes read from the editor
 during this exchange are replayed into the container once it starts, so the
-adapter still answers the untouched `initialize` itself.
+adapter still answers `initialize` itself.
+
+### File access stays in the container
+
+ACP lets an editor offer to read and write files (`fs`) and run commands
+(`terminal`) for the agent. The editor does that on the host, where a link the
+agent planted in the workspace can lead anywhere your user can read or write.
+`vp` therefore removes both from the `clientCapabilities` of the editor's
+`initialize`. Adapters then use the files in the container, which are the same
+workspace. The trade-off is that they see what is saved on disk, not unsaved
+editor buffers.
+
+The same goes for sign-in methods that the editor runs in a terminal of its own.
+It would start `vp` on the host with arguments and environment variables that
+the container names, or even a command of the container's choice. `vp` takes the
+editor's offer to do so out, and these methods out of the adapter's answer.
+Sign in once with `vp run <agent>` instead, see [Setup](#setup).
+
+A process in the container could still send such a request without having been
+offered it. `vp` holds back every `fs/…` and `terminal/…` request from the
+container, and output that is not an ACP message or is longer than 64 MB, and
+says so in the editor's ACP log. A held-back request gets no answer.
+
+To pass the capabilities through anyway, set this in the **global** config
+(it is ignored in `.vibepod/config.yaml`, which the agent can write):
+
+```yaml
+acp:
+  host_capabilities: true
+```
 
 ![The allow-dir question rendered as a form in PyCharm's chat](assets/acp-pycharm-allow-dir.png)
 

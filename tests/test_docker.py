@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import socket
+import struct
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -520,6 +521,7 @@ def _run_attach_stdio(
     auto_remove: bool = False,
     on_attached: Any = None,
     initial_stdin: bytes = b"",
+    output_filter: Any = None,
     select_script: list[Any] | None = None,
 ) -> tuple[bytes, bytes, int]:
     import types
@@ -562,8 +564,33 @@ def _run_attach_stdio(
         auto_remove=auto_remove,
         on_attached=on_attached,
         initial_stdin=initial_stdin,
+        output_filter=output_filter,
     )
     return out.getvalue(), err.getvalue(), exit_code
+
+
+def test_attach_stdio_holds_back_requests_for_host_access(monkeypatch) -> None:
+    from vibepod.core.acp import HostRequestFilter
+
+    def frame(stream: int, payload: bytes) -> bytes:
+        return struct.pack(">BxxxL", stream, len(payload)) + payload
+
+    refused: list[str] = []
+    wanted = b'{"jsonrpc":"2.0","id":1,"result":{}}\n'
+    request = b'{"jsonrpc":"2.0","id":2,"method":"fs/read_text_file"}\n'
+    out, err, _ = _run_attach_stdio(
+        monkeypatch,
+        [
+            frame(1, wanted + request[:20]),
+            frame(2, b"fs/ on stderr\n"),
+            frame(1, request[20:] + wanted.rstrip()),
+        ],
+        output_filter=HostRequestFilter(refused.append),
+    )
+
+    assert out == wanted + wanted.rstrip()
+    assert err == b"fs/ on stderr\n"
+    assert len(refused) == 1
 
 
 class _NpipeStreamSocket:

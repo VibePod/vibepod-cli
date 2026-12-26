@@ -13,8 +13,13 @@ the client for two things the interactive CLI would do on a TTY:
   editor shows the message instead of "process exited with code 1".
 
 Every client byte read here is kept and replayed into the container once it
-runs, so the adapter still receives the untouched ``initialize`` request and
-answers it itself. Only the responses to vp's own elicitations are consumed.
+runs, so the adapter still receives the ``initialize`` request and answers it
+itself. Only the responses to vp's own elicitations are consumed, and
+``initialize`` loses the client's ``fs`` and ``terminal`` capabilities and the
+one to run an adapter's sign-in in a terminal: an adapter that uses them has the
+editor read, write and run things on the host, outside the container (see
+``without_host_capabilities``). What comes out of the container anyway is held
+back by ``HostRequestFilter``.
 """
 
 from __future__ import annotations
@@ -31,6 +36,143 @@ from typing import Any
 ACP_INTERNAL_ERROR = -32603
 
 _READ_CHUNK = 65536
+
+# What an editor offers to do for the agent on the host.
+HOST_CAPABILITIES = ("fs", "terminal")
+
+# vp holds a message until its line ends. No editor takes one anywhere near this long.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
+def _container_side(capabilities: dict[str, Any]) -> dict[str, Any]:
+    """*capabilities* without what the editor would do on the host."""
+    kept = {key: value for key, value in capabilities.items() if key not in HOST_CAPABILITIES}
+    # Running the adapter's sign-in in a terminal: the standard's way and the one before it.
+    for name, offer in (("auth", "terminal"), ("_meta", "terminal-auth")):
+        if isinstance(kept.get(name), dict):
+            kept[name] = {key: value for key, value in kept[name].items() if key != offer}
+    return kept
+
+
+def without_host_capabilities(raw: bytes, message: dict[str, Any]) -> bytes:
+    """The ``initialize`` frame without the client's host-side capabilities.
+
+    The editor resolves the paths of ``fs/*`` requests on the host. The agent can
+    plant a link in the workspace that dangles in the container but leads to, say,
+    ``~/.ssh`` there, so handing these through lets it past the bind mount. Without
+    them adapters use the container's own files, which are the same workspace.
+
+    Returns *raw* itself when there is nothing to remove.
+    """
+    params = message.get("params")
+    if not isinstance(params, dict):
+        return raw
+    kept = dict(params)
+    for name in ("clientCapabilities", "capabilities"):  # protocol versions 1 and 2
+        if isinstance(kept.get(name), dict):
+            kept[name] = _container_side(kept[name])
+    if kept == params:
+        return raw
+    stripped = {**message, "params": kept}
+    return json.dumps(stripped, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _runs_on_host(method: Any) -> bool:
+    """True for a sign-in method that the editor runs itself.
+
+    It starts ``vp`` with the arguments and environment that the method names, or even a
+    command of the method's own. All of that comes from the container.
+    """
+    if not isinstance(method, dict):
+        return False
+    meta = method.get("_meta")
+    return method.get("type") == "terminal" or (isinstance(meta, dict) and "terminal-auth" in meta)
+
+
+class HostRequestFilter:
+    """Lets the container's messages through to the editor, but no request for host access.
+
+    Taking the capabilities out of ``initialize`` stops well-behaved adapters. A process in the
+    container can still write a ``fs/read_text_file`` to the adapter's stdout, and the editor,
+    which did offer the capability, would answer it. Messages that list sign-in methods lose
+    those that the editor would run on the host.
+
+    Only lines that are one JSON object pass. Anything else is no ACP message, and an editor
+    that splits or parses it differently might find a request in it.
+    """
+
+    def __init__(self, refused: Callable[[str], None]) -> None:
+        self._refused = refused
+        self._line = bytearray()
+        self._too_long = False
+
+    def feed(self, data: bytes) -> bytes:
+        """The bytes to hand to the editor, now that *data* arrived."""
+        out = []
+        *ended, rest = data.split(b"\n")
+        for piece in ended:
+            self._hold(piece)
+            if line := self.finish():
+                out.append(line + b"\n")
+        self._hold(rest)
+        return b"".join(out)
+
+    def finish(self) -> bytes:
+        """What the editor gets of the line so far: all, some or nothing of it."""
+        line = b"" if self._too_long else bytes(self._line)
+        self._line.clear()
+        self._too_long = False
+        return self._checked(line)
+
+    def _hold(self, piece: bytes) -> None:
+        if self._too_long:
+            return
+        self._line += piece
+        if len(self._line) > MAX_MESSAGE_BYTES:
+            self._line.clear()
+            self._too_long = True
+            self._refused(f"a message of more than {MAX_MESSAGE_BYTES >> 20} MB")
+
+    def _checked(self, line: bytes) -> bytes:
+        text = line.removesuffix(b"\r")
+        if not text.strip():
+            return b""
+        commands = 0
+
+        def read_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            nonlocal commands
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                # Parsers disagree on which value counts, so the editor could see another method.
+                raise ValueError("duplicate key")
+            offered = result.get("authMethods")
+            if isinstance(offered, list):
+                result["authMethods"] = [one for one in offered if not _runs_on_host(one)]
+                commands += len(offered) - len(result["authMethods"])
+            return result
+
+        try:
+            # Some line readers also split at a carriage return, which JSON allows as space.
+            message = (
+                None
+                if b"\r" in text
+                else json.loads(text.decode("utf-8"), object_pairs_hook=read_object)
+            )
+        except (ValueError, RecursionError):
+            message = None
+        if not isinstance(message, dict):
+            self._refused("output that is not an ACP message")
+            return b""
+        method = message.get("method")
+        if isinstance(method, str) and method.startswith(
+            tuple(f"{name}/" for name in HOST_CAPABILITIES),
+        ):
+            self._refused(f"a {method[:60]!r} request, which would act on this host")
+            return b""
+        if commands:
+            self._refused("a sign-in command for this host")
+            return json.dumps(message, separators=(",", ":")).encode("utf-8")
+        return line
 
 
 @dataclass(frozen=True)
@@ -56,9 +198,16 @@ class AcpClientChannel:
     attaches the container so no byte of the client stream is lost.
     """
 
-    def __init__(self, read_fd: int, write: Callable[[bytes], None]) -> None:
+    def __init__(
+        self,
+        read_fd: int,
+        write: Callable[[bytes], None],
+        *,
+        host_capabilities: bool = False,
+    ) -> None:
         self._read_fd = read_fd
         self._write = write
+        self._host_capabilities = host_capabilities
         self._buffer = b""
         self._replay: list[bytes] = []
         self._eof = False
@@ -98,15 +247,19 @@ class AcpClientChannel:
         """Consume client frames up to and including ``initialize``.
 
         Returns False when the client closed the stream first. Frames that
-        precede ``initialize`` are kept for replay untouched.
+        precede ``initialize`` are kept for replay untouched; ``initialize`` itself
+        loses the host-side capabilities unless the user kept them.
         """
         while True:
             item = self._next_message()
             if item is None:
                 return False
             raw, message = item
+            is_initialize = message is not None and message.get("method") == "initialize"
+            if message is not None and is_initialize and not self._host_capabilities:
+                raw = without_host_capabilities(raw, message)
             self._replay.append(raw)
-            if message is not None and message.get("method") == "initialize" and "id" in message:
+            if message is not None and is_initialize and "id" in message:
                 self.initialize_id = message["id"]
                 params = message.get("params")
                 self.initialize_params = params if isinstance(params, dict) else {}
