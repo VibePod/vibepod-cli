@@ -166,6 +166,28 @@ def test_a_missing_worktree_config_is_created_so_the_agent_cannot(repo: Path) ->
     _git(linked, "status")
 
 
+def test_a_missing_repository_config_is_created_so_the_agent_cannot(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Git works without ``.git/config``, and would read one the agent writes."""
+    submodule = _embed(repo, _source(tmp_path, "a"), "libs/a", register=False)
+    _add_submodule(repo, _source(tmp_path, "b"), "libs/b")
+    absorbed = repo / ".git" / "modules" / "libs" / "b"
+    removed = [repo / ".git" / "config", submodule / "config", absorbed / "config"]
+    for config in removed:
+        config.unlink()
+    _git(repo, "status")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/.git/config"] == "ro"
+    assert modes["/workspace/libs/a/.git/config"] == "ro"
+    assert modes["/workspace/.git/modules/libs/b/config"] == "ro"
+    assert [path.read_bytes() for path in removed] == [b"", b"", b""]
+    _git(repo, "status")
+
+
 def test_worktree_config_is_not_created_while_git_ignores_it(repo: Path) -> None:
     modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
     assert "/workspace/.git/config.worktree" not in modes

@@ -242,7 +242,8 @@ def _submodule_dirs(git_dir: Path) -> Iterator[Path]:
     if modules.is_symlink() or not modules.is_dir():
         return
     for root, dirs, files in os.walk(modules):
-        if "HEAD" in files and "config" in files:
+        # Git needs no config file in a git directory; the agent could write one there.
+        if "HEAD" in files and ("config" in files or "objects" in dirs):
             yield Path(root)
             dirs[:] = []
 
@@ -453,7 +454,7 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
             (git_dir / name).mkdir(exist_ok=True)
             add(git_dir / name, "ro")
         worktree_config = _reads_worktree_config(git_dir)
-        protect(git_dir / "config")
+        protect(git_dir / "config", create=True)
         protect(git_dir / _WORKTREE_CONFIG, create=worktree_config)
         protect_includes(git_dir / "config")
         protect_includes(git_dir / _WORKTREE_CONFIG)
