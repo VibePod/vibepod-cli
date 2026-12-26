@@ -48,9 +48,17 @@ the one that runs, and an optional platform package that npm skipped does not
 abort the launch. Override the variable in `agents.<agent>.env` when a custom
 image installs the binary elsewhere.
 
+Each `npx` adapter is pinned to an exact version, so an upstream release
+does not change what runs until a VibePod release moves the pin. `vp version`
+lists the pinned versions. For contributors: the pins are
+`ACP_ADAPTER_PACKAGES` in `src/vibepod/core/agents.py`, and
+`scripts/update_acp_adapters.py` bumps them (`--check` only reports outdated
+ones).
+
 Other agents abort with an error listing the supported agents (you can still
 provide your own adapter via `agents.<agent>.acp_command` in the config —
-that is also how you pin an `npx` adapter to a version).
+that is also how you run another version of an `npx` adapter than the pinned
+one).
 
 ## Setup
 
