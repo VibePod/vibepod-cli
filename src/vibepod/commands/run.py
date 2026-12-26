@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import sys
-import time
 from collections.abc import Mapping
 from pathlib import Path, PurePath
 from typing import Annotated, Any
@@ -84,6 +84,9 @@ from vibepod.core.launch import (
     check_custom_volume_targets as _check_custom_volume_targets,
 )
 from vibepod.core.launch import (
+    check_proxy_ca_dir as _check_proxy_ca_dir,
+)
+from vibepod.core.launch import (
     check_strict_launch as _check_strict_launch,
 )
 from vibepod.core.launch import (
@@ -119,6 +122,7 @@ from vibepod.core.launch import (
 from vibepod.core.launch import (
     publish_port_bindings as _publish_port_bindings,
 )
+from vibepod.core.launch import publish_proxy_ca as _publish_proxy_ca
 from vibepod.core.launch import (
     read_claude_stored_token as _read_claude_stored_token,
 )
@@ -131,6 +135,7 @@ from vibepod.core.launch import (
 from vibepod.core.launch import (
     update_container_mapping as _update_container_mapping,
 )
+from vibepod.core.launch import warn_if_proxy_ca_exposed as _warn_if_proxy_ca_exposed
 from vibepod.core.launch import (
     write_claude_stored_token as _write_claude_stored_token,
 )
@@ -1145,11 +1150,7 @@ def run(
     proxy_cfg = config.get("proxy", {})
     proxy_enabled = bool(proxy_cfg.get("enabled", True))
     proxy_ca_dir_value = str(proxy_cfg.get("ca_dir", "")).strip()
-    proxy_ca_path_value = str(proxy_cfg.get("ca_path", "")).strip()
     proxy_ca_dir = Path(proxy_ca_dir_value).expanduser().resolve() if proxy_ca_dir_value else None
-    proxy_ca_path = (
-        Path(proxy_ca_path_value).expanduser().resolve() if proxy_ca_path_value else None
-    )
     proxy_db_path: Path | None = None
     proxy_policy_id: str | None = None
 
@@ -1243,12 +1244,16 @@ def run(
             .resolve()
         )
 
+        actual_ca_dir = proxy_ca_dir or proxy_db_path.parent / "mitmproxy"
         try:
+            # Before the proxy can write its key into a folder agents mount.
+            _check_proxy_ca_dir(actual_ca_dir)
+            _warn_if_proxy_ca_exposed(actual_ca_dir)
             _provision_proxy(
                 manager,
                 image=proxy_image,
                 db_path=proxy_db_path,
-                ca_dir=proxy_ca_dir or proxy_db_path.parent / "mitmproxy",
+                ca_dir=actual_ca_dir,
                 network=network_name,
                 auto_clean=bool(config.get("auto_clean", True)),
                 strict=strict,
@@ -1261,25 +1266,35 @@ def run(
             )
         except (DockerClientError, ValueError) as exc:
             error(str(exc))
+            if herdr_pane:
+                _release_herdr_agent(selected_agent)
+                _clear_herdr_metadata(selected_agent)
             raise typer.Exit(1) from exc
-
-        if proxy_ca_path:
-            ca_ready = False
-            deadline = time.time() + 10
-            while time.time() < deadline:
-                if proxy_ca_path.exists():
-                    ca_ready = True
-                    break
-                time.sleep(0.25)
-            if not ca_ready:
-                warning(f"Proxy CA not found yet at {proxy_ca_path}")
 
         _apply_proxy_env(merged_env, proxy_policy_id)
 
-        if proxy_ca_dir:
-            extra_volumes.append(
-                (str(proxy_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(proxy_ca_dir, "ro")),
+        # From the CA dir the proxy really uses, also when proxy.ca_dir is empty;
+        # this waits for the proxy to write its certificate.
+        try:
+            public_ca_dir, ca_published = _publish_proxy_ca(actual_ca_dir)
+        except (OSError, ValueError) as exc:
+            error(f"Could not copy the proxy CA certificate for the agent: {exc}")
+            # No container will reference the policy or the pane report; a
+            # policy that can't be removed must not skip the herdr cleanup.
+            with contextlib.suppress(OSError):
+                remove_container_policy(config, proxy_policy_id)
+            if herdr_pane:
+                _release_herdr_agent(selected_agent)
+                _clear_herdr_metadata(selected_agent)
+            raise typer.Exit(1) from exc
+        if not ca_published:
+            warning(
+                f"No proxy CA certificate in {actual_ca_dir} yet; the agent will not trust "
+                "the proxy until it is restarted.",
             )
+        extra_volumes.append(
+            (str(public_ca_dir), _PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
+        )
 
     info(f"Starting {selected_agent} with image {image}")
     container_user = rootless_user

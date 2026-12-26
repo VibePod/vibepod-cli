@@ -206,7 +206,7 @@ def bind_mode(host_path: str | Path, mode: str = "rw") -> str:
     startup with `Permission denied: /data/mitmproxy/mitmproxy-ca.pem`, and
     agents see an unwritable workspace. `z` relabels the source to the shared
     `container_file_t`, which stays readable across containers (the agent
-    reads the proxy's CA dir, datasette shares the proxy db dir) where the
+    reads the proxy's CA certificate, datasette shares the proxy db dir) where the
     private `Z` would not. Non-Linux engines have no such file and stay
     unflagged -- Podman's macOS VM cannot relabel a virtiofs share anyway.
 

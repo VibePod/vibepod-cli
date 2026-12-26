@@ -52,6 +52,7 @@ from vibepod.core.launch import (
     apply_overlay_if_enabled,
     apply_proxy_env,
     check_custom_volume_targets,
+    check_proxy_ca_dir,
     check_strict_launch,
     get_container_ip,
     host_identity_env,
@@ -61,10 +62,12 @@ from vibepod.core.launch import (
     parse_env_pairs,
     prepare_strict_network,
     provision_proxy,
+    publish_proxy_ca,
     read_claude_stored_token,
     strict_network_requested,
     terminal_env_defaults,
     update_container_mapping,
+    warn_if_proxy_ca_exposed,
 )
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import prepare_launch
@@ -851,12 +854,8 @@ def launch_task(
         proxy_cfg = config.get("proxy", {})
         proxy_enabled = bool(proxy_cfg.get("enabled", True))
         proxy_ca_dir_value = str(proxy_cfg.get("ca_dir", "")).strip()
-        proxy_ca_path_value = str(proxy_cfg.get("ca_path", "")).strip()
         proxy_ca_dir = (
             Path(proxy_ca_dir_value).expanduser().resolve() if proxy_ca_dir_value else None
-        )
-        proxy_ca_path = (
-            Path(proxy_ca_path_value).expanduser().resolve() if proxy_ca_path_value else None
         )
         proxy_db_path: Path | None = None
         proxy_policy_id: str | None = None
@@ -871,6 +870,9 @@ def launch_task(
 
             actual_ca_dir = proxy_ca_dir or proxy_db_path.parent / "mitmproxy"
             try:
+                # Before the proxy can write its key into a folder agents mount.
+                check_proxy_ca_dir(actual_ca_dir)
+                warn_if_proxy_ca_exposed(actual_ca_dir)
                 provision_proxy(
                     manager,
                     image=proxy_image,
@@ -890,17 +892,23 @@ def launch_task(
                 error(str(exc))
                 raise typer.Exit(1) from exc
 
-            if proxy_ca_path:
-                deadline = time.time() + 10
-                while time.time() < deadline:
-                    if proxy_ca_path.exists():
-                        break
-                    time.sleep(0.25)
-
             apply_proxy_env(merged_env, proxy_policy_id)
 
+            # Waits for the proxy to write its certificate.
+            try:
+                public_ca_dir, ca_published = publish_proxy_ca(actual_ca_dir)
+            except (OSError, ValueError) as exc:
+                error(f"Could not copy the proxy CA certificate for the task: {exc}")
+                # No container will reference the policy.
+                remove_container_policy(config, proxy_policy_id)
+                raise typer.Exit(1) from exc
+            if not ca_published:
+                warning(
+                    f"No proxy CA certificate in {actual_ca_dir} yet; the task will not trust "
+                    "the proxy until it is restarted.",
+                )
             extra_volumes.append(
-                (str(actual_ca_dir), PROXY_CA_MOUNT_PATH, bind_mode(actual_ca_dir, "ro")),
+                (str(public_ca_dir), PROXY_CA_MOUNT_PATH, bind_mode(public_ca_dir, "ro")),
             )
 
         info(f"Starting task on {selected} with image {image}")

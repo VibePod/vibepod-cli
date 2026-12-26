@@ -3419,6 +3419,201 @@ def test_run_materializes_source_policy_and_wires_identity(monkeypatch, tmp_path
     assert mapping["172.18.0.3"]["profile"] == "default"
 
 
+class _CaProxyDockerManager:
+    """Engine that records the proxy and agent launch, for the proxy CA tests."""
+
+    def __init__(self, captured: dict[str, dict]) -> None:
+        self._captured = captured
+
+    def ensure_network(self, name: str) -> None:
+        pass
+
+    def networks_with_running_containers(self) -> list[str]:
+        return []
+
+    def pull_image(self, image: str, auto_clean: bool = False) -> None:
+        pass
+
+    def find_proxy(self) -> None:
+        return None
+
+    def ensure_proxy(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        self._captured["proxy"] = kwargs
+
+    def clean_untagged_images(self) -> int:
+        return 0
+
+    def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
+        self._captured["run"] = kwargs
+        return type(
+            "_Container",
+            (),
+            {
+                "name": "vibepod-claude-test",
+                "id": "abc123",
+                "status": "running",
+                "attrs": {"NetworkSettings": {"Networks": {}}},
+                "reload": lambda self: None,
+                "labels": {},
+                "logs": lambda self, **kw: b"",
+            },
+        )()
+
+
+_CA_CERT = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
+
+
+def _ca_proxy_setup(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    cert: bytes | None = _CA_CERT,
+) -> tuple[dict[str, dict], Path, dict]:
+    """Point `vp run` at a proxy CA dir under *tmp_path*; *cert* None leaves it unwritten."""
+    captured: dict[str, dict] = {}
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    if cert is not None:
+        (ca_dir / "mitmproxy-ca.pem").write_bytes(
+            b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
+        )
+        (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_dir": str(ca_dir),
+        "ca_path": str(ca_dir / "mitmproxy-ca-cert.pem"),
+    }
+    monkeypatch.setattr(run_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: _CaProxyDockerManager(captured))
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    return captured, ca_dir, config
+
+
+def test_run_mounts_only_the_proxy_ca_certificate(monkeypatch, tmp_path: Path) -> None:
+    """The agent gets a folder with the CA certificate, never the proxy's CA key."""
+    captured, ca_dir, _ = _ca_proxy_setup(monkeypatch, tmp_path)
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    public_dir = launch.public_proxy_ca_dir(ca_dir)
+    ca_mounts = [
+        volume
+        for volume in captured["run"]["extra_volumes"]
+        if volume[1] == "/etc/vibepod-proxy-ca"
+    ]
+    assert ca_mounts == [(str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro")]
+    assert all(volume[0] != str(ca_dir.resolve()) for volume in captured["run"]["extra_volumes"])
+    assert sorted(p.name for p in public_dir.iterdir()) == ["mitmproxy-ca-cert.pem"]
+    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == _CA_CERT
+    assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
+
+
+@pytest.mark.parametrize("ca_dir_set", [True, False])
+def test_run_waits_once_for_a_missing_proxy_ca(
+    monkeypatch,
+    tmp_path: Path,
+    ca_dir_set: bool,
+) -> None:
+    """Only the certificate copy waits, also when ca_path alone is set."""
+    captured, _, config = _ca_proxy_setup(monkeypatch, tmp_path, cert=None)
+    if not ca_dir_set:
+        config["proxy"]["ca_dir"] = ""
+    clock = [1000.0]
+
+    def _sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(launch.time, "time", lambda: clock[0])
+    monkeypatch.setattr(launch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(launch.time, "sleep", _sleep)
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert "run" in captured
+    assert 10 <= clock[0] - 1000.0 <= 11
+
+
+def test_run_publishes_the_proxy_ca_also_without_a_ca_dir(monkeypatch, tmp_path: Path) -> None:
+    """With proxy.ca_dir empty the proxy keeps its CA next to its database; that one is mounted."""
+    captured, ca_dir, config = _ca_proxy_setup(monkeypatch, tmp_path)
+    config["proxy"]["ca_dir"] = ""
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert captured["proxy"]["ca_dir"] == ca_dir.resolve()
+    public_dir = launch.public_proxy_ca_dir(ca_dir.resolve())
+    assert (str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro") in captured["run"][
+        "extra_volumes"
+    ]
+    assert (public_dir / "mitmproxy-ca-cert.pem").read_bytes() == _CA_CERT
+
+
+@pytest.mark.parametrize("removal_fails", [False, True])
+def test_run_cleans_up_when_the_proxy_ca_cannot_be_published(
+    monkeypatch,
+    tmp_path: Path,
+    removal_fails: bool,
+) -> None:
+    """A launch that stops at the CA copy leaves no launch policy or herdr pane report
+    behind, and a policy that can't be removed still lets the herdr cleanup run."""
+    captured, _, _ = _ca_proxy_setup(monkeypatch, tmp_path)
+    events: list[str] = []
+
+    def _fail_publish(ca_dir: Path) -> tuple[Path, bool]:
+        raise OSError("disk full")
+
+    def _remove(config: dict, policy_id: str) -> None:
+        events.append(f"remove {policy_id}")
+        if removal_fails:
+            raise PermissionError("read-only policy dir")
+
+    monkeypatch.setenv("HERDR_PANE_ID", "pane-1")
+    monkeypatch.setattr(run_cmd, "_reexec_with_herdr_hint", lambda *a, **kw: None)
+    monkeypatch.setattr(run_cmd, "_herdr_pane_reporting_enabled", lambda *a, **kw: True)
+    monkeypatch.setattr(run_cmd, "_apply_herdr_if_enabled", lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(run_cmd, "_report_herdr_metadata", lambda agent: events.append("report"))
+    monkeypatch.setattr(run_cmd, "_release_herdr_agent", lambda agent: events.append("release"))
+    monkeypatch.setattr(run_cmd, "_clear_herdr_metadata", lambda agent: events.append("clear"))
+    policy_id = "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(run_cmd, "_materialize_launch_policy", lambda *a, **kw: policy_id)
+    monkeypatch.setattr(run_cmd, "remove_container_policy", _remove)
+    monkeypatch.setattr(run_cmd, "_publish_proxy_ca", _fail_publish)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert exc_info.value.exit_code == 1
+    assert "run" not in captured
+    assert events == ["report", f"remove {policy_id}", "release", "clear"]
+
+
+def test_run_checks_the_proxy_ca_dir_before_starting_the_proxy(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """A CA dir in the agents' certificate folder is refused before the proxy writes a key."""
+    _, _, config = _ca_proxy_setup(monkeypatch, tmp_path)
+    ca_dir = launch.public_proxy_ca_root() / "inside"
+    config["proxy"]["ca_dir"] = str(ca_dir)
+    provisioned: list[Path] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "_provision_proxy",
+        lambda manager, **kwargs: provisioned.append(kwargs["ca_dir"]),
+    )
+
+    with pytest.raises(typer.Exit) as exc_info:
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert exc_info.value.exit_code == 1
+    assert provisioned == []
+    assert not ca_dir.exists()
+
+
 def test_run_recreates_proxy_when_image_updated(monkeypatch, tmp_path: Path) -> None:
     """A pulled newer proxy image must replace the running pre-update container."""
     events: list[str] = []

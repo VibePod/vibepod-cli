@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from vibepod.cli import app
 from vibepod.commands import task as task_cmd
 from vibepod.core.agents import AGENT_SPECS
+from vibepod.core.launch import public_proxy_ca_dir, public_proxy_ca_root
 from vibepod.core.tasks import TaskStore
 
 # ---------------------------------------------------------------------------
@@ -1637,6 +1638,121 @@ def test_task_create_materializes_source_policy_and_wires_identity(
         (tmp_path / "proxy" / "policies" / "containers" / f"{'2' * 32}.json").read_text(),
     )
     assert record["profile"] == "default"
+
+
+def test_task_create_mounts_only_the_proxy_ca_certificate(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """A task gets a folder with the CA certificate, never the proxy's CA key."""
+    stub = _CapturingDockerManager()
+    proxy_calls: list[dict] = []
+    stub.ensure_proxy = lambda **kwargs: proxy_calls.append(kwargs)  # type: ignore[method-assign]
+    ca_dir = tmp_path / "proxy" / "mitmproxy"
+    ca_dir.mkdir(parents=True)
+    cert = b"-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n"
+    (ca_dir / "mitmproxy-ca.pem").write_bytes(
+        b"-----BEGIN PRIVATE KEY-----\nMIIEkey\n-----END PRIVATE KEY-----\n" + cert,
+    )
+    (ca_dir / "mitmproxy-ca-cert.pem").write_bytes(cert)
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_path": str(ca_dir / "mitmproxy-ca-cert.pem"),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+
+    task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert stub.run_kwargs is not None
+    public_dir = public_proxy_ca_dir(ca_dir)
+    ca_mounts = [
+        volume
+        for volume in stub.run_kwargs["extra_volumes"]
+        if volume[1] == "/etc/vibepod-proxy-ca"
+    ]
+    assert ca_mounts == [(str(public_dir.resolve()), "/etc/vibepod-proxy-ca", "ro")]
+    assert sorted(p.name for p in public_dir.iterdir()) == ["mitmproxy-ca-cert.pem"]
+    assert proxy_calls[0]["ca_dir"] == ca_dir.resolve()
+
+
+def test_task_create_removes_the_policy_when_the_proxy_ca_cannot_be_published(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    stub = _CapturingDockerManager()
+    stub.ensure_proxy = lambda **kwargs: None  # type: ignore[method-assign]
+    removed: list[str] = []
+
+    def _fail_publish(ca_dir: Path) -> tuple[Path, bool]:
+        raise OSError("disk full")
+
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    policy_id = "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(task_cmd, "materialize_launch_policy", lambda *a, **kw: policy_id)
+    monkeypatch.setattr(
+        task_cmd,
+        "remove_container_policy",
+        lambda config, policy_id: removed.append(policy_id),
+    )
+    monkeypatch.setattr(task_cmd, "publish_proxy_ca", _fail_publish)
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+
+    with pytest.raises(typer.Exit) as exc_info:
+        task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert exc_info.value.exit_code == 1
+    assert stub.run_kwargs is None
+    assert removed == [policy_id]
+
+
+def test_task_create_checks_the_proxy_ca_dir_before_starting_the_proxy(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    stub = _CapturingDockerManager()
+    provisioned: list[dict] = []
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "config"))
+    ca_dir = public_proxy_ca_root() / "inside"
+    config = _make_config()
+    config["proxy"] = {
+        "enabled": True,
+        "strict": False,
+        "image": "vibepod/proxy:0.1",
+        "db_path": str(tmp_path / "proxy" / "proxy.db"),
+        "ca_dir": str(ca_dir),
+    }
+    monkeypatch.setattr(task_cmd, "get_config", lambda: config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    monkeypatch.setattr(
+        task_cmd,
+        "provision_proxy",
+        lambda manager, **kwargs: provisioned.append(kwargs),
+    )
+
+    with pytest.raises(typer.Exit) as exc_info:
+        task_cmd.task_create(agent="claude", prompt="hi", workspace=tmp_path)
+
+    assert exc_info.value.exit_code == 1
+    assert provisioned == []
+    assert stub.run_kwargs is None
+    assert not ca_dir.exists()
 
 
 def test_hermes_headless_command_is_not_overridden() -> None:

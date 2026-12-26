@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,9 +19,10 @@ from typing import Any
 
 import typer
 from docker.utils.ports import build_port_bindings
+from rich.markup import escape
 
 from vibepod.core import overlay
-from vibepod.core.config import load_project_config
+from vibepod.core.config import get_config_root, load_project_config
 from vibepod.core.docker import (
     PROXY_POLICY_SCHEMA,
     DockerClientError,
@@ -801,7 +806,163 @@ def provision_proxy(
 
 _PROXY_URL_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
 PROXY_CA_MOUNT_PATH = "/etc/vibepod-proxy-ca"
-_PROXY_CA_PATH = f"{PROXY_CA_MOUNT_PATH}/mitmproxy-ca-cert.pem"
+PROXY_CA_FILENAME = "mitmproxy-ca-cert.pem"
+_PROXY_CA_PATH = f"{PROXY_CA_MOUNT_PATH}/{PROXY_CA_FILENAME}"
+_PEM_CERTIFICATE_RE = re.compile(
+    rb"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----",
+    re.DOTALL,
+)
+
+
+def public_proxy_ca_root() -> Path:
+    """Return the folder that holds the agents' copies of proxy CA certificates."""
+    return get_config_root() / "proxy" / "mitmproxy-public"
+
+
+def public_proxy_ca_dir(ca_dir: Path) -> Path:
+    """Return the folder agents mount instead of the proxy CA dir *ca_dir*.
+
+    It lives in the config dir, which VibePod can always write, whatever
+    ``proxy.ca_dir`` points at. Each CA dir has a folder of its own, so a
+    project with its own ``proxy.ca_dir`` never replaces the certificate that
+    agents of another CA mount.
+    """
+    digest = hashlib.sha256(os.fsencode(ca_dir.resolve())).hexdigest()[:16]
+    return public_proxy_ca_root() / digest
+
+
+def _read_certificates(source: Path) -> bytes | None:
+    try:
+        data = source.read_bytes()
+    except OSError:
+        return None
+    certificates = _PEM_CERTIFICATE_RE.findall(data)
+    if not certificates:
+        return None
+    return b"\n".join(certificates) + b"\n"
+
+
+def check_proxy_ca_dir(ca_dir: Path) -> None:
+    """Raise ``ValueError`` if *ca_dir* lies in the folder of agent-mounted copies.
+
+    Agents mount folders below :func:`public_proxy_ca_root`; a CA dir there
+    could put the CA private key in a folder an agent mounts.
+    """
+    root = public_proxy_ca_root().resolve()
+    resolved = ca_dir.resolve()
+    if resolved.is_relative_to(root):
+        raise ValueError(
+            f"proxy.ca_dir {resolved} is inside {root}, where VibePod keeps the certificate "
+            "copies that agents mount; agents could read the CA private key there. Point "
+            "proxy.ca_dir at another folder.",
+        )
+
+
+def publish_proxy_ca(ca_dir: Path, *, timeout: float = 10.0) -> tuple[Path, bool]:
+    """Copy the proxy CA certificate into a folder of its own.
+
+    The proxy's CA dir also holds the CA private key (``mitmproxy-ca.pem``). An
+    agent that can read it can forge certificates that every agent container
+    trusts, so agents mount this folder instead, which holds nothing but the
+    certificate. Only complete PEM certificate blocks are copied, so neither a
+    key nor a half-written file reaches the copy; a proxy that is still
+    creating its CA is waited for up to *timeout* seconds. The copy is
+    replaced atomically, so running containers see a renewed certificate.
+
+    Return the folder and whether it now holds the current certificate; on
+    False the caller warns, and an earlier copy, if any, is left in place.
+    Raise ``ValueError`` for a *ca_dir* that :func:`check_proxy_ca_dir` refuses.
+    """
+    check_proxy_ca_dir(ca_dir)
+    public_dir = public_proxy_ca_dir(ca_dir)
+    public_dir.mkdir(parents=True, exist_ok=True)
+    source = ca_dir / PROXY_CA_FILENAME
+    deadline = time.monotonic() + timeout
+    while (content := _read_certificates(source)) is None:
+        if time.monotonic() >= deadline:
+            return public_dir, False
+        time.sleep(0.25)
+    target = public_dir / PROXY_CA_FILENAME
+    try:
+        if target.read_bytes() == content:
+            return public_dir, True
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(dir=public_dir, prefix=f".{PROXY_CA_FILENAME}.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    return public_dir, True
+
+
+# Everything mitmproxy keeps of its CA; removing these makes it create a new one.
+PROXY_CA_FILES = (
+    "mitmproxy-ca.pem",
+    "mitmproxy-ca.p12",
+    "mitmproxy-ca-cert.pem",
+    "mitmproxy-ca-cert.cer",
+    "mitmproxy-ca-cert.p12",
+    "mitmproxy-dhparam.pem",
+)
+_PROXY_CA_CHECKED_MARKER = ".vibepod-ca-checked"
+
+
+def take_proxy_ca_exposure_notice(ca_dir: Path) -> bool:
+    """Return True the first time a CA from before cert-only mounts is seen.
+
+    Earlier VibePod versions mounted *ca_dir*, private key included, into agent
+    containers. A CA found there without the marker file dates from then; a CA
+    dir seen without a CA gets the marker before the proxy creates one, so a
+    CA made since never triggers the notice. Either way the marker is written,
+    so the notice shows once; if it cannot be written, the notice repeats.
+    """
+    marker = ca_dir / _PROXY_CA_CHECKED_MARKER
+    if marker.exists():
+        return False
+    exposed = (ca_dir / "mitmproxy-ca.pem").exists()
+    try:
+        ca_dir.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        # Without the marker the notice repeats, which beats never showing it.
+        return exposed
+    return exposed
+
+
+def warn_if_proxy_ca_exposed(ca_dir: Path) -> None:
+    """Print the one-time notice of :func:`take_proxy_ca_exposure_notice`."""
+    if take_proxy_ca_exposure_notice(ca_dir):
+        warning(
+            f"The proxy CA in {escape(str(ca_dir))} was created by an earlier VibePod "
+            "version, which also mounted its private key into agent containers. Run "
+            "'vp proxy rotate-ca' while no agents are running to replace it.",
+        )
+
+
+def remove_proxy_ca(ca_dir: Path) -> list[Path]:
+    """Delete the proxy CA and the agents' copy of its certificate.
+
+    The proxy creates a new CA when it starts next. Return the files removed.
+    """
+    removed: list[Path] = []
+    for path in (
+        *(ca_dir / name for name in PROXY_CA_FILES),
+        public_proxy_ca_dir(ca_dir) / PROXY_CA_FILENAME,
+    ):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    (ca_dir / _PROXY_CA_CHECKED_MARKER).touch()
+    return removed
 
 
 def materialize_launch_policy(

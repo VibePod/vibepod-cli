@@ -122,7 +122,8 @@ or for one command with `VP_SELINUX_RELABEL=true vp run …`
 
 When enabled, VibePod relabels the bind sources it owns as containers use
 them: the workspace, the agent config directories, the directories of the
-proxy CA (`proxy.ca_dir`) and of the proxy and log databases
+proxy CA (`proxy.ca_dir` and the certificate copy in
+`~/.config/vibepod/proxy/mitmproxy-public`) and of the proxy and log databases
 (`proxy.db_path`, `logging.db_path`), installed skills (user and a project's
 `.vibepod/skills`) and, for board tasks, the repository's git directory that a
 worktree points into. By default these live under `~/.config/vibepod` or the

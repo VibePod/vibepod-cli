@@ -494,6 +494,30 @@ VibePod starts a `vibepod-proxy` container alongside every agent. It acts as an 
 
 The proxy is reachable inside the Docker network as `http://vibepod-proxy:8080`. It is not published on a host port.
 
+The proxy keeps its CA, private key included, in `proxy.ca_dir`. Agent and task
+containers get only the certificate: before each launch VibePod copies
+`mitmproxy-ca-cert.pem` into a folder of its own under
+`~/.config/vibepod/proxy/mitmproxy-public` (under `VP_CONFIG_DIR` when that is
+set; one folder per CA dir, so a project with its own `proxy.ca_dir` does not
+replace the certificate other agents trust) and mounts that folder read-only at
+`/etc/vibepod-proxy-ca`. With the key an agent could forge certificates that
+every other agent container trusts, so a `proxy.ca_dir` inside
+`mitmproxy-public` is refused. When the proxy has not written its
+certificate yet, VibePod waits up to ten seconds and then starts the container
+with a warning; it will not trust the proxy until it is started again.
+
+VibePod versions before this change mounted the whole CA dir, key included.
+The first agent launch after the upgrade warns once if your CA dates from then.
+To replace it, stop all agents and run:
+
+```bash
+vp proxy rotate-ca
+```
+
+It removes the proxy container and the CA files, starts the proxy again, which
+creates a new CA, and publishes the new certificate. It refuses to run while
+agents are running, paused or restarting, since they trust only the old CA.
+
 [Strict network mode](#strict-network-mode), on by default, needs the proxy, so
 turn both off together. To disable the proxy globally:
 
