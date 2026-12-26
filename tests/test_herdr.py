@@ -793,6 +793,49 @@ def test_release_agent_reports_error_reply(monkeypatch, sock_dir: Path, capsys) 
     assert "unknown agent" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("chunks", "error"),
+    [
+        # a rejection that arrives in two reads is still a rejection
+        ([b'{"id":"x","error":{"mess', b'age":"unknown agent"}}\n'], "rejected"),
+        ([b'{"id":"x","result":'], "incomplete or malformed reply"),
+        ([], "no reply"),
+        ([b"[]\n"], "malformed reply"),
+    ],
+)
+def test_socket_request_reads_the_whole_reply(
+    monkeypatch,
+    sock_dir: Path,
+    chunks: list[bytes],
+    error: str,
+) -> None:
+    import threading
+    import time
+
+    sock_path = sock_dir / "herdr.sock"
+    server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+    server.bind(str(sock_path))
+    server.listen(1)
+
+    def serve() -> None:
+        conn, _ = server.accept()
+        conn.recv(65536)
+        for chunk in chunks:
+            conn.sendall(chunk)
+            time.sleep(0.05)
+        conn.close()
+        server.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(sock_path))
+
+    ok, err = herdr.socket_request("pane.report_agent", {}, tag="test")
+    thread.join(timeout=5)
+    assert ok is False
+    assert err is not None and err.startswith(error)
+
+
 def test_release_agent_label_override(monkeypatch, sock_dir: Path) -> None:
     received: list = []
     thread = _serve_one(sock_dir / "herdr.sock", received)
