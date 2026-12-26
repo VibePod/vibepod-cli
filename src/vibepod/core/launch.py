@@ -25,40 +25,51 @@ from vibepod.core.docker import (
     _is_latest_tag,
     bind_mode,
 )
+from vibepod.core.safe_files import read_regular_file, replace_file
 from vibepod.utils.console import error, warning
 
 CLAUDE_TOKEN_FILENAME = "oauth-token"
+_CLAUDE_TOKEN_RE = re.compile(r"sk-ant-oat[A-Za-z0-9_-]+")
 
 
 def claude_stored_token_path(config_dir: Path) -> Path:
     return config_dir / CLAUDE_TOKEN_FILENAME
 
 
+def is_claude_token(token: str) -> bool:
+    """True for something shaped like a token from ``claude setup-token``."""
+    return _CLAUDE_TOKEN_RE.fullmatch(token) is not None
+
+
 def read_claude_stored_token(config_dir: Path) -> str | None:
+    """The stored long-lived token, or None.
+
+    The file lies in a directory the agent can write and its content goes into the next
+    container, so a link is refused, and so is anything that is not a token.
+    """
     path = claude_stored_token_path(config_dir)
     try:
-        token = path.read_text(encoding="utf-8").strip()
+        token = read_regular_file(path, max_bytes=4096).decode("utf-8").strip()
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        warning(f"Could not read stored claude token at {path}: {exc}")
+    except (OSError, UnicodeDecodeError) as exc:
+        warning(f"Not using the stored claude token at {path}: {exc}")
         return None
-    return token or None
+    if not token:
+        return None
+    if not is_claude_token(token):
+        warning(
+            f"Not using the stored claude token at {path}: it is not a token from "
+            "`claude setup-token`. Store a new one with `vp run claude setup-token`.",
+        )
+        return None
+    return token
 
 
 def write_claude_stored_token(config_dir: Path, token: str) -> Path:
     path = claude_stored_token_path(config_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        fchmod = getattr(os, "fchmod", None)
-        if callable(fchmod):
-            # fchmod overrides umask; os.open mode alone is umask-filtered
-            fchmod(fd, 0o600)
-    except OSError:
-        warning(f"Could not restrict permissions on {path}; token may be readable by other users")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(token.strip() + "\n")
+    replace_file(path, (token.strip() + "\n").encode("utf-8"))
     return path
 
 

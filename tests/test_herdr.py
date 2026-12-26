@@ -970,3 +970,57 @@ def test_reexec_skips_outside_pane_or_disabled(monkeypatch, tmp_path: Path) -> N
     herdr.reexec_with_agent_hint("codex", {}, no_herdr=True)
     herdr.reexec_with_agent_hint("codex", {"herdr": False}, no_herdr=False)
     assert calls == []
+
+
+def test_hook_registration_does_not_write_through_planted_links(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.json"
+    victim.write_text('{"mine": 1}', encoding="utf-8")
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    (config_dir / "settings.json").symlink_to(victim)
+
+    herdr.register_claude_hooks(config_dir)
+
+    assert victim.read_text(encoding="utf-8") == '{"mine": 1}'
+
+
+@pytest.mark.parametrize("link_directory", [True, False])
+def test_codex_notify_does_not_write_through_planted_links(
+    tmp_path: Path,
+    link_directory: bool,
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "config.toml"
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    if link_directory:
+        (config_dir / ".codex").symlink_to(outside)
+    else:
+        victim.write_text('model = "mine"\n', encoding="utf-8")
+        (config_dir / ".codex").mkdir()
+        (config_dir / ".codex" / "config.toml").symlink_to(victim)
+
+    herdr.register_codex_notify(config_dir)
+
+    assert (victim.read_text(encoding="utf-8") if victim.exists() else "") in (
+        "",
+        'model = "mine"\n',
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX links and modes")
+def test_registration_keeps_files_readable_and_skips_dangling_links(tmp_path: Path) -> None:
+    herdr.register_claude_hooks(tmp_path)
+    settings = tmp_path / "settings.json"
+    # The agent may run as another user than the one who runs vp.
+    assert settings.stat().st_mode & 0o777 == 0o644
+
+    settings.write_text("{}", encoding="utf-8")
+    settings.chmod(0o664)
+    herdr.register_claude_hooks(tmp_path)
+    assert settings.stat().st_mode & 0o777 == 0o664
+
+    (tmp_path / ".codex").symlink_to(tmp_path / "missing")
+    herdr.register_codex_notify(tmp_path)
+    assert not (tmp_path / "missing").exists()

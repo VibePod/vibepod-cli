@@ -23,6 +23,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - exercised on Python 3.10 CI
     import tomli as tomllib
 
+from vibepod.core.safe_files import check_contained, file_mode, read_regular_file, replace_file
 from vibepod.utils.console import info, warning
 
 DEFAULT_SOCKET = Path("~/.config/herdr/herdr.sock")
@@ -182,10 +183,10 @@ def register_claude_hooks(config_dir: Path) -> None:
     """Merge herdr hook entries into the claude settings.json, idempotently."""
     settings_path = config_dir / "settings.json"
     settings: dict[str, Any] = {}
-    if settings_path.is_file():
+    if os.path.lexists(settings_path):
         try:
-            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            loaded = json.loads(read_regular_file(settings_path))
+        except (OSError, ValueError):
             warning("herdr: could not parse claude settings.json, skipping hook registration")
             return
         if isinstance(loaded, dict):
@@ -211,7 +212,12 @@ def register_claude_hooks(config_dir: Path) -> None:
             entries.append(_claude_hook_entry())
             changed = True
     if changed:
-        settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        # The agent may run as another user, so the file stays as readable as it was.
+        replace_file(
+            settings_path,
+            (json.dumps(settings, indent=2) + "\n").encode("utf-8"),
+            mode=file_mode(settings_path),
+        )
 
 
 def register_codex_notify(config_dir: Path) -> None:
@@ -223,10 +229,11 @@ def register_codex_notify(config_dir: Path) -> None:
     """
     config_path = config_dir / ".codex" / "config.toml"
     content = ""
-    if config_path.is_file():
+    if os.path.lexists(config_path):
         try:
-            content = config_path.read_text(encoding="utf-8")
-        except OSError:
+            check_contained(config_path, config_dir)
+            content = read_regular_file(config_path).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
             warning("herdr: could not read codex config.toml, skipping notify registration")
             return
 
@@ -256,8 +263,12 @@ def register_codex_notify(config_dir: Path) -> None:
     except tomllib.TOMLDecodeError:
         warning("herdr: notify registration would corrupt codex config.toml, skipping")
         return
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(new_content, encoding="utf-8")
+    try:
+        check_contained(config_path, config_dir)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(config_path, new_content.encode("utf-8"), mode=file_mode(config_path))
+    except OSError as exc:
+        warning(f"herdr: could not write codex config.toml: {exc}")
 
 
 #: Container label carrying the herdr pane a run was started in, so
