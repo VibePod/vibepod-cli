@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 import yaml
+from rich.markup import escape
 
 from vibepod.constants import SUPPORTED_AGENTS, agent_ids
+from vibepod.core import overlay, project_trust
 from vibepod.core.agents import resolve_agent_name
 from vibepod.core.allowed_dirs import (
     add_allowed_dir,
@@ -24,11 +28,24 @@ from vibepod.core.config import (
     get_global_config_path,
     get_project_config_path,
 )
-from vibepod.utils.console import console, error, success
+from vibepod.utils.console import console, error, info, success, visible, warning
 
 app = typer.Typer(help="Manage configuration")
 
 PROJECT_CONFIG_MINIMAL = "version: 1\n"
+
+
+def _project_dir(project_path: Path) -> Path:
+    """Return the project directory of a ``<dir>/.vibepod/config.yaml`` path."""
+    return project_path.parent.parent
+
+
+def _trust_written(project_path: Path, content: bytes) -> None:
+    """Trust the config bytes this command has just written, keeping overlay trust."""
+    try:
+        project_trust.trust(get_config_root(), _project_dir(project_path), content)
+    except (OSError, project_trust.TrustStoreError) as exc:
+        warning(f"Could not trust the new project config: {escape(str(exc))}")
 
 
 @app.command("init")
@@ -44,6 +61,7 @@ def init(
 ) -> None:
     """Create a minimal project config or add a specific agent config."""
     project_path = get_project_config_path()
+    shown_path = escape(str(project_path))
     if agent is not None:
         resolved = resolve_agent_name(agent)
         if resolved is None:
@@ -54,24 +72,31 @@ def init(
         try:
             project_path.parent.mkdir(parents=True, exist_ok=True)
 
+            # The file is read once: the bytes checked for trust are the bytes
+            # the new file is built from, so a change made meanwhile is never
+            # approved along with the added block.
+            try:
+                original: bytes | None = project_path.read_bytes()
+            except FileNotFoundError:
+                original = None
             project_config: dict[str, Any] = {}
-            if project_path.exists():
-                loaded = yaml.safe_load(project_path.read_text(encoding="utf-8"))
+            if original is not None:
+                loaded = yaml.safe_load(original.decode("utf-8"))
                 if loaded is None:
                     loaded = {}
                 if not isinstance(loaded, dict):
-                    error(f"Project config must contain a YAML mapping: {project_path}")
+                    error(f"Project config must contain a YAML mapping: {shown_path}")
                     raise typer.Exit(1)
                 project_config = loaded
 
             project_config.setdefault("version", 1)
             agents_config = project_config.setdefault("agents", {})
             if not isinstance(agents_config, dict):
-                error(f"Project config key 'agents' must be a YAML mapping: {project_path}")
+                error(f"Project config key 'agents' must be a YAML mapping: {shown_path}")
                 raise typer.Exit(1)
 
             if any(agent_id in agents_config for agent_id in agent_ids(agent)):
-                error(f"Project config already contains agent '{agent}': {project_path}")
+                error(f"Project config already contains agent '{agent}': {shown_path}")
                 raise typer.Exit(1)
 
             effective_agents = get_config().get("agents", {})
@@ -85,32 +110,47 @@ def init(
                 raise typer.Exit(1)
 
             agents_config[agent] = copy.deepcopy(effective_agent)
-            project_path.write_text(
-                yaml.safe_dump(project_config, sort_keys=False),
-                encoding="utf-8",
+            # Only content the user already trusted stays trusted: adding a block
+            # must not approve whatever else the file holds.
+            was_trusted = original is None or project_trust.is_trusted(
+                get_config_root(),
+                _project_dir(project_path),
+                original,
             )
+            written = yaml.safe_dump(project_config, sort_keys=False).encode("utf-8")
+            project_path.write_bytes(written)
+            if was_trusted:
+                _trust_written(project_path, written)
         except OSError as exc:
-            error(f"Failed to update project config at {project_path}: {exc}")
+            error(f"Failed to update project config at {shown_path}: {escape(str(exc))}")
             raise typer.Exit(1) from exc
-        except yaml.YAMLError as exc:
-            error(f"Failed to parse project config at {project_path}: {exc}")
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            error(f"Failed to parse project config at {shown_path}: {escape(str(exc))}")
             raise typer.Exit(1) from exc
 
-        success(f"Added agent config '{agent}' to project config: {project_path}")
+        success(f"Added agent config '{agent}' to project config: {shown_path}")
+        if not was_trusted:
+            warning(
+                "This project config is not trusted, so its agent settings do not apply "
+                "yet. Review it, then run "
+                f"`vp config trust {escape(str(_project_dir(project_path)))}`.",
+            )
         return
 
     if project_path.exists() and not force:
-        error(f"Project config already exists: {project_path}")
+        error(f"Project config already exists: {shown_path}")
         error("Use --force to overwrite.")
         raise typer.Exit(1)
 
     try:
         project_path.parent.mkdir(parents=True, exist_ok=True)
-        project_path.write_text(PROJECT_CONFIG_MINIMAL, encoding="utf-8")
+        written = PROJECT_CONFIG_MINIMAL.encode("utf-8")
+        project_path.write_bytes(written)
     except OSError as exc:
-        error(f"Failed to create project config at {project_path}: {exc}")
+        error(f"Failed to create project config at {shown_path}: {escape(str(exc))}")
         raise typer.Exit(1) from exc
-    success(f"Created project config: {project_path}")
+    _trust_written(project_path, written)
+    success(f"Created project config: {shown_path}")
 
 
 @app.command("show")
@@ -165,9 +205,182 @@ def path(
 
     print(f"Config:  {config_root}")
     print(f"Global:  {global_path}")
-    print(f"Project: {project_path}")
+    print(f"Project: {project_path}{_trust_label(project_path)}")
     print(f"Logs:    {logs_path}")
     print(f"Proxy:   {proxy_db_path}")
+
+
+def _trust_label(project_path: Path) -> str:
+    try:
+        content = project_path.read_bytes()
+    except OSError:
+        return ""
+    if project_trust.is_trusted(get_config_root(), _project_dir(project_path), content):
+        return " (trusted)"
+    return " (not trusted)"
+
+
+def _project_config_for(directory: Path | None) -> Path:
+    try:
+        project_dir = (directory or Path.cwd()).expanduser().resolve()
+    except (OSError, ValueError) as exc:
+        error(f"Could not resolve directory path: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    return get_project_config_path(project_dir)
+
+
+# Overlay files larger than this, or holding NUL bytes, are listed, not shown.
+_SHOWN_FILE_LIMIT = 64 * 1024
+
+
+def _shown(text: str) -> str:
+    """Return a one-line name or path from the project, safe to print with markup."""
+    return escape(visible(text, multiline=False))
+
+
+def _show_title(title: str) -> None:
+    # A title names a project file, which must stay on one line: a newline in
+    # a file name would otherwise start a line the preview did not write.
+    console.print(f"[bold]{_shown(title)}[/bold]")
+
+
+def _show_text(text: str) -> None:
+    console.print(visible(text.rstrip("\n")), markup=False, highlight=False, emoji=False)
+    console.print()
+
+
+def _show_project(
+    project_path: Path,
+    content: bytes | None,
+    loaded: dict[str, Any],
+    contexts: list[overlay.OverlayContext],
+) -> None:
+    """Print what trusting the project approves, as it will apply.
+
+    The config is shown parsed and dumped again, not as written: comments and
+    layout cannot hide a key that way, and every key shown is one that applies.
+    """
+    if content is not None:
+        _show_title(f"{project_path}, as it applies (comments left out):")
+        _show_text(yaml.safe_dump(loaded, sort_keys=False, allow_unicode=False))
+        keys = project_trust.untrusted_keys(loaded)
+        if keys:
+            console.print(
+                f"Applies only once trusted: {_shown(', '.join(keys))}",
+                highlight=False,
+            )
+            console.print()
+    for context in contexts:
+        _show_title(f"{context.dockerfile} (overlay, built into the agent's image):")
+        _show_text(context.fragment.decode("utf-8", errors="backslashreplace"))
+        for name, data in context.files:
+            _show_title(f"{context.dockerfile.parent / name} (in the overlay's build context):")
+            if len(data) <= _SHOWN_FILE_LIMIT and b"\0" not in data:
+                _show_text(data.decode("utf-8", errors="backslashreplace"))
+            else:
+                _show_text(
+                    f"{len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}: "
+                    "binary or large, not shown",
+                )
+
+
+@app.command("trust")
+def trust(
+    directory: Annotated[
+        Path | None,
+        typer.Argument(help="Project directory (defaults to current directory)"),
+    ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("-y", "--yes", help="Trust without showing the content and asking"),
+    ] = False,
+) -> None:
+    """Trust the project's .vibepod/config.yaml and overlay as they are now.
+
+    Until then only the config's harmless keys apply and no overlay is built.
+    Any later change, including one pulled from a remote, needs trusting again.
+    """
+    project_path = _project_config_for(directory)
+    project_dir = _project_dir(project_path)
+    shown_path = _shown(str(project_path))
+    try:
+        content: bytes | None = project_path.read_bytes()
+    except FileNotFoundError:
+        content = None
+    except OSError as exc:
+        error(f"Could not read project config at {shown_path}: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    loaded: dict[str, Any] = {}
+    if content is not None:
+        try:
+            parsed = yaml.safe_load(content.decode("utf-8"))
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            error(f"Failed to parse project config at {shown_path}: {escape(str(exc))}")
+            raise typer.Exit(1) from exc
+        if parsed is None:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            error(f"Project config must contain a YAML mapping: {shown_path}")
+            raise typer.Exit(1)
+        loaded = parsed
+    try:
+        contexts = overlay.overlay_contexts(project_dir)
+    except OSError as exc:
+        error(f"Could not read the project overlay: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if content is None and not contexts:
+        error(f"No project config or overlay in {_shown(str(project_dir))}")
+        raise typer.Exit(1)
+
+    if not yes:
+        if not sys.stdin.isatty():
+            error("Not a terminal: review the project, then pass --yes to trust it.")
+            raise typer.Exit(1)
+        _show_project(project_path, content, loaded, contexts)
+        typer.confirm(
+            f"Trust this for {visible(str(project_dir), multiline=False)}? Agents launched "
+            "there get these settings and run in the overlay image.",
+            abort=True,
+        )
+
+    try:
+        project_trust.trust(
+            get_config_root(),
+            project_dir,
+            content,
+            overlays=[context.digest for context in contexts],
+        )
+    except (OSError, project_trust.TrustStoreError) as exc:
+        error(f"Could not update the trusted project list: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    success(f"Trusted: {_shown(str(project_dir))}")
+    keys = project_trust.untrusted_keys(loaded)
+    if keys:
+        info(f"Now applied: {_shown(', '.join(keys))}")
+    for context in contexts:
+        info(f"Overlay now built: {_shown(str(context.dockerfile))}")
+    info("Trust again with `vp config trust` after any change to them.")
+
+
+@app.command("untrust")
+def untrust(
+    directory: Annotated[
+        Path | None,
+        typer.Argument(help="Project directory (defaults to current directory)"),
+    ] = None,
+) -> None:
+    """Stop trusting the project's .vibepod/config.yaml and overlay."""
+    project_dir = _project_dir(_project_config_for(directory))
+    try:
+        removed = project_trust.untrust(get_config_root(), project_dir)
+    except (OSError, project_trust.TrustStoreError) as exc:
+        error(f"Could not update the trusted project list: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+    if removed:
+        success(f"No longer trusted: {_shown(str(project_dir))}")
+    else:
+        error(f"Not trusted: {_shown(str(project_dir))}")
+        raise typer.Exit(1)
 
 
 @app.command("allow-dir")

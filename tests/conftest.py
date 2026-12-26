@@ -14,6 +14,41 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+# The config dir the test run inherited, e.g. the one a developer exports for
+# everyday use. Trust records must never land there.
+_INHERITED_CONFIG_DIR = os.environ.get("VP_CONFIG_DIR")
+
+
+@pytest.fixture
+def trust_project_config(monkeypatch, tmp_path_factory):
+    """Return a function that trusts a project, as `vp config trust --yes` does.
+
+    A project's `.vibepod/config.yaml` applies its image, env, mount, proxy and
+    other sensitive keys, and its overlay is built, only once trusted; tests of
+    those trust the project after writing it. Pass the config file or the
+    project directory. Unless the test set its own `VP_CONFIG_DIR`, the trust
+    goes to a temporary config dir, never to the user's, even when the test run
+    inherited one from the environment.
+    """
+    from vibepod.core import overlay, project_trust
+    from vibepod.core.config import get_config_root
+
+    current = os.environ.get("VP_CONFIG_DIR")
+    if not current or current == _INHERITED_CONFIG_DIR:
+        monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path_factory.mktemp("vp-config")))
+
+    def _trust(path: Path) -> None:
+        project_dir = path if path.is_dir() else path.parent.parent
+        config = project_dir / ".vibepod" / "config.yaml"
+        project_trust.trust(
+            get_config_root(),
+            project_dir,
+            config.read_bytes() if config.is_file() else None,
+            overlays=[context.digest for context in overlay.overlay_contexts(project_dir)],
+        )
+
+    return _trust
+
 
 @pytest.fixture(autouse=True)
 def _reset_console_routing():

@@ -21,6 +21,31 @@ def route_to_stderr() -> None:
     console.stderr = True
 
 
+def visible(text: str, *, multiline: bool = True) -> str:
+    """Return *text* with every character a terminal would not show as itself escaped.
+
+    Escape sequences could erase or rewrite the lines around them, and a lone
+    carriage return or a Unicode line separator ends a YAML line where the
+    terminal shows none, so they are written out (``\\x1b``, ``\\u2028``).
+    With *multiline* false, newlines and tabs are written out too: for a key
+    name or a path, which must stay on its line. Escape the result for Rich
+    markup before printing it with markup on.
+    """
+    shown: list[str] = []
+    for index, char in enumerate(text):
+        if (multiline and char in "\n\t") or char.isprintable():
+            shown.append(char)
+        elif multiline and char == "\r" and text[index + 1 : index + 2] == "\n":
+            continue
+        elif ord(char) < 0x100:
+            shown.append(f"\\x{ord(char):02x}")
+        elif ord(char) < 0x10000:
+            shown.append(f"\\u{ord(char):04x}")
+        else:
+            shown.append(f"\\U{ord(char):08x}")
+    return "".join(shown)
+
+
 def info(message: str) -> None:
     console.print(f"[cyan]{message}[/cyan]")
 

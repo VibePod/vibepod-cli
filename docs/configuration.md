@@ -4,7 +4,7 @@ VibePod merges configuration from four sources in order, with each layer overrid
 
 1. **Built-in defaults**
 2. **Global config** — `~/.config/vibepod/config.yaml`
-3. **Project config** — `.vibepod/config.yaml` in the current directory
+3. **Project config** — `.vibepod/config.yaml` in the current directory; most of its keys apply only once you [trust it](#trusting-a-project-config)
 4. **Environment variables** — override specific keys at runtime
 
 Run `vp config path` to print the exact paths in use, and `vp config show` to print the fully merged result.
@@ -356,6 +356,45 @@ agents:
 
 Commit this file to share project defaults with your team.
 
+### Trusting a project config
+
+A project config is written by whoever wrote the repository, and most of its
+keys could hand that author your credentials or host files: an agent `image`
+that gets your credential folder, an `env` that points the agent's API traffic
+and key elsewhere, `volumes` that mount host paths, `init` commands,
+`board.url`, `llm.base_url`, the proxy and logging images, or an open proxy
+filter. A project overlay (`.vibepod/overlay`) builds the image the agent runs
+in, which amounts to the same. VibePod therefore applies those keys, and builds
+the overlay, only after you have reviewed the project and trusted it:
+
+```bash
+vp config trust            # the current directory's config and overlay
+vp config trust ~/src/app  # another project
+vp config untrust          # stop trusting it
+```
+
+`vp config trust` prints the config file and every overlay Dockerfile with the
+files next to it, and asks before trusting exactly what it showed; `--yes`
+skips both, and is required when not run from a terminal. Until a project is
+trusted VibePod prints, on stderr, which keys it is not applying and which
+overlay it is not building, and uses your own config instead. A few keys always
+apply because they change none of the above: `version`, `default_agent`,
+`log_level`, `no_color`, `auto_pull`, `auto_clean`, and for an agent `enabled`,
+`auto_pull` and `overlay: false`.
+
+Trust covers the exact content in that project directory. Any change, whether
+you pulled it from a remote or an agent edited it during a task, needs
+`vp config trust` again. Contents you trusted before in the same directory stay
+trusted (the last 20 of each), so switching between branches needs no new
+trust; `vp config untrust` forgets all of them. The same content in another
+directory is not trusted, except in the clones that `vp board work` runs tasks
+in, which use the trust of their repository.
+`vp config init` trusts the file it writes when the file it replaces was
+trusted, and `vp config path` shows whether the current project config is
+trusted. Trust is stored by digest in `trusted_projects.json` in the config
+directory; VibePod refuses to change that file when it cannot read it, rather
+than overwrite it.
+
 ## Publishing ports
 
 By default no user-defined ports are published, so anything the agent starts inside the container — a dev server, web UI, or debugger — is unreachable from the host. `agents.<agent>.ports` publishes container ports on the host using the same syntax as `docker run -p`:
@@ -461,10 +500,11 @@ To make the workspace itself available at its host path as well as at `/workspac
 - With Docker Desktop or a Podman machine, bind sources must be accessible to the runtime's VM. Check its file-sharing settings if an existing host path fails to mount. With a remote runtime, VibePod checks source existence locally, but the runtime mounts paths on its own host; it does not upload local files.
 - On native Windows, drive-qualified sources are supported. Use YAML single quotes to preserve backslashes, for example `'C:\Users\me\datasets:/datasets:ro'`. Inside WSL, use paths visible in WSL, such as `/mnt/c/Users/me/datasets`. Container targets remain Linux paths.
 
-!!! warning "Review project volume settings before launch"
+!!! warning "Review project volume settings before trusting them"
     A committed `.vibepod/config.yaml` can request mounts of sensitive host paths
-    such as `~/.ssh`. Review its `volumes` settings before running an agent in
-    a project you did not write, including settings inherited from global config.
+    such as `~/.ssh`. Its `volumes` apply only once you
+    [trust the file](#trusting-a-project-config), so review them before you run
+    `vp config trust` in a project you did not write.
 
 ## Session and task records
 
@@ -555,7 +595,8 @@ The `vp proxy filter` commands act on the **active profile**. For the
 write), so switching profiles also switches the filter mode and lists. Pass
 `--profile <name>` to manage another profile's filter without switching.
 
-A project-level `.vibepod/config.yaml` filter section or
+A project-level `.vibepod/config.yaml` filter section (once the file is
+[trusted](#trusting-a-project-config)) or
 `VP_PROXY_FILTER_MODE` takes precedence over the global values (for a profile
 with its own `filter.yaml`, only `VP_PROXY_FILTER_MODE` still overrides the
 mode). Project and environment overrides are launch-specific and never replace
@@ -670,9 +711,10 @@ Limits:
   engine.
 - The container still shares the host kernel; this is network confinement,
   not a virtual machine.
-- A project `.vibepod/config.yaml` can set `proxy.strict: false` like any
-  other key. Force strict mode per launch (`--strict-network`,
-  `VP_PROXY_STRICT=true`) when the project itself is not trusted.
+- A project `.vibepod/config.yaml` can turn strict mode off with
+  `proxy.strict: false` only once the project is
+  [trusted](#trusting-a-project-config). Until then the key is left out, like
+  the other sensitive keys.
 
 !!! note "Podman"
     Strict network mode has been developed against Docker's internal

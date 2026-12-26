@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 from docker.utils.ports import build_port_bindings
+from rich.markup import escape
 
 from vibepod.core import overlay
 from vibepod.core.config import load_project_config
@@ -110,6 +111,9 @@ def apply_overlay_if_enabled(
         return overlay.apply_overlay(manager, workspace_path, agent, image, rebuild=rebuild_overlay)
     except DockerClientError as exc:
         error(str(exc))
+        raise typer.Exit(1) from exc
+    except OSError as exc:
+        error(f"Could not read or build the project overlay: {escape(str(exc))}")
         raise typer.Exit(1) from exc
 
 

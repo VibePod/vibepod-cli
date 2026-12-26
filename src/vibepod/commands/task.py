@@ -20,6 +20,7 @@ from rich.table import Table
 from vibepod import __version__
 from vibepod.commands.stop import _release_herdr_entries
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING
+from vibepod.core import project_trust
 from vibepod.core.agents import (
     AGENT_SPECS,
     agent_config_dir,
@@ -584,6 +585,10 @@ def launch_task(
 
     # A worktree the board runner created inherits the permission of its repository.
     allowed_path = allow_check_path.expanduser().resolve() if allow_check_path else workspace_path
+    if allowed_path != workspace_path:
+        # The same goes for the trust of its project config and overlay: the clone's
+        # content still has to match what the user trusted in the repository.
+        project_trust.register_clone(workspace_path, allowed_path)
     if is_protected_dir(allowed_path):
         error(
             f"'{allowed_path}' is a protected directory (home or root) and cannot be "

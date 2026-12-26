@@ -165,11 +165,16 @@ def test_list_running_table_includes_profile_and_proxy_mode(monkeypatch) -> None
     assert "deny" in result.stdout
 
 
-def test_list_json_reports_project_overlay_image(monkeypatch, tmp_path: Path) -> None:
+def test_list_json_reports_project_overlay_image(
+    monkeypatch,
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     """The opaque overlay hash in `docker images` is traceable back to a project."""
     _fake_docker(monkeypatch, _base_images_present())
     workspace = tmp_path / "my-project"
     _write_overlay(workspace, "claude")
+    trust_project_config(workspace)
     monkeypatch.chdir(workspace)
 
     result = runner.invoke(app, ["list", "--json"])
@@ -181,9 +186,14 @@ def test_list_json_reports_project_overlay_image(monkeypatch, tmp_path: Path) ->
     assert row["state"] == "not built"
 
 
-def test_list_json_reports_built_overlay_image(monkeypatch, tmp_path: Path) -> None:
+def test_list_json_reports_built_overlay_image(
+    monkeypatch,
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     workspace = tmp_path / "my-project"
     _write_overlay(workspace, "claude")
+    trust_project_config(workspace)
     monkeypatch.chdir(workspace)
     _fake_docker(monkeypatch, _base_images_present())
 
@@ -198,11 +208,13 @@ def test_list_json_reports_built_overlay_image(monkeypatch, tmp_path: Path) -> N
 def test_list_json_names_only_the_repository_when_base_image_is_missing(
     monkeypatch,
     tmp_path: Path,
+    trust_project_config,
 ) -> None:
     """`vp run` pulls the base first, so its id — and the digest — is unknowable here."""
     _fake_docker(monkeypatch)
     workspace = tmp_path / "my-project"
     _write_overlay(workspace, "claude")
+    trust_project_config(workspace)
     monkeypatch.chdir(workspace)
 
     result = runner.invoke(app, ["list", "--json"])
@@ -215,10 +227,15 @@ def test_list_json_names_only_the_repository_when_base_image_is_missing(
     )
 
 
-def test_list_json_reports_shared_overlay_for_every_agent(monkeypatch, tmp_path: Path) -> None:
+def test_list_json_reports_shared_overlay_for_every_agent(
+    monkeypatch,
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     _fake_docker(monkeypatch, _base_images_present())
     workspace = tmp_path / "my-project"
     _write_overlay(workspace)
+    trust_project_config(workspace)
     monkeypatch.chdir(workspace)
 
     result = runner.invoke(app, ["list", "--json"])
@@ -228,6 +245,21 @@ def test_list_json_reports_shared_overlay_for_every_agent(monkeypatch, tmp_path:
     assert {row["agent"] for row in rows} == set(SUPPORTED_AGENTS)
     # One image per agent: the fragment sits on a different base image each time.
     assert len({row["image"] for row in rows}) == len(rows)
+
+
+def test_list_json_reports_an_untrusted_overlay(monkeypatch, tmp_path: Path) -> None:
+    """A launch runs the base image until the project is trusted; the table says so."""
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp-config"))
+    _fake_docker(monkeypatch, _base_images_present())
+    workspace = tmp_path / "my-project"
+    _write_overlay(workspace, "claude")
+    monkeypatch.chdir(workspace)
+
+    result = runner.invoke(app, ["list", "--json"])
+    assert result.exit_code == 0
+
+    (row,) = json.loads(result.stdout)["overlays"]
+    assert (row["agent"], row["image"], row["state"]) == ("claude", "-", "not trusted")
 
 
 def test_list_json_marks_disabled_overlay(monkeypatch, tmp_path: Path) -> None:

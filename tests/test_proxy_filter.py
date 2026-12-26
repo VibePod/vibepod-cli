@@ -239,11 +239,13 @@ def test_policy_identity_is_random_hex_and_builds_proxy_url() -> None:
 def test_materialize_container_policy_captures_project_and_environment(
     profile_env: Path,
     monkeypatch,
+    trust_project_config,
 ) -> None:
     workspace = profile_env / "project"
     project_config = workspace / ".vibepod" / "config.yaml"
     project_config.parent.mkdir(parents=True)
     project_config.write_text("proxy:\n  filter:\n    mode: deny\n    deny: [example.com]\n")
+    trust_project_config(project_config)
     monkeypatch.setenv("VP_PROXY_FILTER_MODE", "allow")
     config = {
         "proxy": {
@@ -267,6 +269,33 @@ def test_materialize_container_policy_captures_project_and_environment(
         "project_filter": {"mode": "deny", "deny": ["example.com"]},
         "env_mode": "allow",
     }
+
+
+def test_an_untrusted_project_filter_does_not_reach_the_policy(
+    profile_env: Path,
+    monkeypatch,
+) -> None:
+    """A repository cannot open the filter the user set by committing a config."""
+    monkeypatch.setenv("VP_CONFIG_DIR", str(profile_env / "trust-root"))
+    workspace = profile_env / "project"
+    project_config = workspace / ".vibepod" / "config.yaml"
+    project_config.parent.mkdir(parents=True)
+    project_config.write_text("proxy:\n  filter:\n    mode: open\n")
+    config = {
+        "proxy": {
+            "db_path": str(profile_env / "proxy" / "proxy.db"),
+            "filter": {"mode": "allow", "allow": ["api.anthropic.com"], "deny": []},
+        },
+    }
+
+    path = pf.materialize_container_policy(
+        config,
+        profile="work",
+        workspace=workspace,
+        policy_id="2" * 32,
+    )
+
+    assert json.loads(path.read_text())["project_filter"] is None
 
 
 def test_materialized_profile_hot_reload_preserves_container_env_override(

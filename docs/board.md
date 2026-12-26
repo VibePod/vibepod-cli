@@ -64,6 +64,7 @@ checkout, running the tests before each hand-over:
 
 ```bash
 vp config allow-dir ~/src/vibepod-cli       # once per repository
+vp config trust ~/src/vibepod-cli           # if it has a .vibepod config or overlay, after each change
 vp board work VP --agent claude \
   --repo ~/src/vibepod-cli \
   --verify "python -m pytest -q" \

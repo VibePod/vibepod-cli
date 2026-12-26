@@ -267,6 +267,80 @@ def test_files_under_symlinked_dir_excluded(tmp_path: Path) -> None:
     assert "linked/data.txt" not in entries
 
 
+def test_a_file_swapped_after_listing_is_left_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removed, or replaced by a symlink, between listing and reading: not followed."""
+    dockerfile = _make_overlay(tmp_path)
+    (dockerfile.parent / "kept.txt").write_bytes(b"kept\n")
+    gone = dockerfile.parent / "gone.txt"
+    swapped = dockerfile.parent / "swapped.txt"
+    listed = [dockerfile.parent / "kept.txt", gone, swapped]
+    monkeypatch.setattr(overlay, "_context_files", lambda _dockerfile: listed)
+    _symlink_or_skip(tmp_path / "outside.txt", swapped)
+    (tmp_path / "outside.txt").write_bytes(b"secret\n")
+
+    entries = _read_tar(overlay.build_context_tar("base:latest", dockerfile))
+
+    assert set(entries) == {"Dockerfile", "kept.txt"}
+
+
+@pytest.mark.parametrize("swap_after_lstat", [False, True])
+def test_a_link_is_not_followed_where_open_cannot_refuse_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    swap_after_lstat: bool,
+) -> None:
+    """Without O_NOFOLLOW (Windows) the open file must be the regular file that was listed."""
+    dockerfile = _make_overlay(tmp_path)
+    swapped = dockerfile.parent / "swapped.txt"
+    (tmp_path / "outside.txt").write_bytes(b"secret\n")
+    monkeypatch.setattr(overlay, "_context_files", lambda _dockerfile: [swapped])
+    monkeypatch.setattr(overlay, "_O_NOFOLLOW", 0)
+    if swap_after_lstat:
+        swapped.write_bytes(b"listed\n")
+        real_lstat = os.lstat
+
+        def _lstat_then_swap(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            if Path(path) == swapped:
+                swapped.unlink()
+                _symlink_or_skip(tmp_path / "outside.txt", swapped)
+            return result
+
+        monkeypatch.setattr(overlay.os, "lstat", _lstat_then_swap)
+    else:
+        _symlink_or_skip(tmp_path / "outside.txt", swapped)
+
+    entries = _read_tar(overlay.build_context_tar("base:latest", dockerfile))
+
+    assert set(entries) == {"Dockerfile"}
+
+
+def test_a_context_file_that_cannot_be_read_fails_the_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snapshot without the file would build, and be trusted, as if it were complete."""
+    dockerfile = _make_overlay(tmp_path)
+    unreadable = dockerfile.parent / "secret.txt"
+    unreadable.write_bytes(b"data\n")
+    real_open = os.open
+
+    def deny(path, flags, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if Path(path) == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(overlay.os, "open", deny)
+
+    with pytest.raises(PermissionError):
+        overlay.build_context_tar("base:latest", dockerfile)
+    with pytest.raises(PermissionError):
+        overlay.overlay_contexts(tmp_path)
+
+
 def test_find_overlay_dockerfile_rejects_symlinked_dockerfile(tmp_path: Path) -> None:
     outside = tmp_path / "outside-dockerfile"
     outside.write_bytes(b"RUN echo outside\n")
@@ -313,8 +387,9 @@ def test_apply_overlay_returns_base_image_without_overlay(tmp_path: Path) -> Non
     assert manager.built == []
 
 
-def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path) -> None:
+def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path, trust_project_config) -> None:
     _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager(image_ids={"base:latest": "sha256:base"})
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     assert result.startswith(f"localhost/vibepod/overlay-claude-{overlay.project_slug(tmp_path)}:")
@@ -328,9 +403,10 @@ def test_apply_overlay_builds_and_returns_overlay_tag(tmp_path: Path) -> None:
     assert manager.swept == [(built[1]["vibepod.overlay.key"], result)]
 
 
-def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path) -> None:
+def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path, trust_project_config) -> None:
     """The tar handed to docker must be the exact bytes the tag was derived from."""
     _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager(image_ids={"base:latest": "sha256:base"})
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     ((tag, labels, context_tar, _),) = manager.built
@@ -343,16 +419,18 @@ def test_apply_overlay_builds_the_snapshot_it_hashed(tmp_path: Path) -> None:
     assert tag == result
 
 
-def test_apply_overlay_skips_build_when_image_exists(tmp_path: Path) -> None:
+def test_apply_overlay_skips_build_when_image_exists(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     tag = _expected_tag(tmp_path, dockerfile, "sha256:base")
     manager = _FakeManager(existing_images=[tag], image_ids={"base:latest": "sha256:base"})
     assert overlay.apply_overlay(manager, tmp_path, "claude", "base:latest") == tag
     assert manager.built == []
 
 
-def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path) -> None:
+def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     tag = _expected_tag(tmp_path, dockerfile, "sha256:base")
     manager = _FakeManager(existing_images=[tag], image_ids={"base:latest": "sha256:base"})
     assert overlay.apply_overlay(manager, tmp_path, "claude", "base:latest", rebuild=True) == tag
@@ -361,22 +439,25 @@ def test_apply_overlay_rebuild_forces_uncached_build(tmp_path: Path) -> None:
     assert nocache is True
 
 
-def test_apply_overlay_hashes_tag_when_base_not_local(tmp_path: Path) -> None:
+def test_apply_overlay_hashes_tag_when_base_not_local(tmp_path: Path, trust_project_config) -> None:
     dockerfile = _make_overlay(tmp_path)
+    trust_project_config(tmp_path)
     manager = _FakeManager()
     result = overlay.apply_overlay(manager, tmp_path, "claude", "base:latest")
     assert result == _expected_tag(tmp_path, dockerfile, "base:latest")
 
 
-def test_apply_overlay_tag_names_the_project(tmp_path: Path) -> None:
+def test_apply_overlay_tag_names_the_project(tmp_path: Path, trust_project_config) -> None:
     workspace = tmp_path / "My Project"
     _make_overlay(workspace)
+    trust_project_config(workspace)
     result = overlay.apply_overlay(_FakeManager(), workspace, "claude", "base:latest")
     assert result.startswith("localhost/vibepod/overlay-claude-my-project:")
 
 
 def test_apply_overlay_tags_differ_between_projects_with_identical_overlays(
     tmp_path: Path,
+    trust_project_config,
 ) -> None:
     """Same agent, same base, byte-identical overlay: still one image per project.
 
@@ -387,18 +468,25 @@ def test_apply_overlay_tags_differ_between_projects_with_identical_overlays(
     ws_a = tmp_path / "alpha"
     ws_b = tmp_path / "beta"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     tag_a = overlay.apply_overlay(_FakeManager(), ws_a, "claude", "base:latest")
     tag_b = overlay.apply_overlay(_FakeManager(), ws_b, "claude", "base:latest")
     assert tag_a != tag_b
 
 
-def test_apply_overlay_tags_differ_for_same_named_projects(tmp_path: Path) -> None:
+def test_apply_overlay_tags_differ_for_same_named_projects(
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     """Two checkouts with the same directory name share a repository, not a tag."""
     ws_a = tmp_path / "one" / "app"
     ws_b = tmp_path / "two" / "app"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     tag_a = overlay.apply_overlay(_FakeManager(), ws_a, "claude", "base:latest")
     tag_b = overlay.apply_overlay(_FakeManager(), ws_b, "claude", "base:latest")
     assert tag_a.rsplit(":", 1)[0] == tag_b.rsplit(":", 1)[0]
@@ -436,11 +524,16 @@ def test_resolve_overlay_image_flags_a_missing_base_image(tmp_path: Path) -> Non
     assert resolved.repository == resolved.tag.rsplit(":", 1)[0]
 
 
-def test_apply_overlay_key_differs_per_workspace_and_agent(tmp_path: Path) -> None:
+def test_apply_overlay_key_differs_per_workspace_and_agent(
+    tmp_path: Path,
+    trust_project_config,
+) -> None:
     ws_a = tmp_path / "a"
     ws_b = tmp_path / "b"
     _make_overlay(ws_a)
+    trust_project_config(ws_a)
     _make_overlay(ws_b)
+    trust_project_config(ws_b)
     manager_a = _FakeManager()
     manager_b = _FakeManager()
     overlay.apply_overlay(manager_a, ws_a, "claude", "base:latest")
@@ -472,6 +565,28 @@ def test_apply_overlay_if_enabled_calls_core(
     )
     assert result == "vibepod/overlay-claude:abc"
     assert calls["args"] == ("mgr", tmp_path, "claude", "base:latest", True)
+
+
+def test_apply_overlay_if_enabled_reports_an_unreadable_overlay(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    def fail(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise PermissionError(13, "Permission denied", "secret.txt")
+
+    monkeypatch.setattr(launch.overlay, "apply_overlay", fail)
+    with pytest.raises(typer.Exit):
+        launch.apply_overlay_if_enabled(
+            manager="mgr",
+            workspace_path=tmp_path,
+            agent="claude",
+            image="base:latest",
+            agent_cfg={},
+            no_overlay=False,
+            rebuild_overlay=False,
+        )
+    assert "Could not read or build the project overlay" in capsys.readouterr().out
 
 
 def test_apply_overlay_if_enabled_respects_no_overlay_flag(
@@ -549,6 +664,7 @@ def test_apply_overlay_if_enabled_respects_workspace_config(
 def test_apply_overlay_if_enabled_workspace_config_overrides_cwd_config(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    trust_project_config,
 ) -> None:
     monkeypatch.setattr(
         launch.overlay,
@@ -556,6 +672,7 @@ def test_apply_overlay_if_enabled_workspace_config_overrides_cwd_config(
         lambda *a, **k: "vibepod/overlay-claude:abc",
     )
     _write_project_config(tmp_path, "agents:\n  claude:\n    overlay: true\n")
+    trust_project_config(tmp_path / ".vibepod" / "config.yaml")
     result = launch.apply_overlay_if_enabled(
         manager="mgr",
         workspace_path=tmp_path,

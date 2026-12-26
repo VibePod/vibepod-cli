@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from rich.console import Console
+from rich.markup import escape
 
 from vibepod.constants import (
     CONFIG_DIR,
@@ -16,6 +18,8 @@ from vibepod.constants import (
     LEGACY_AGENT_IDS,
     PROJECT_CONFIG_FILE,
 )
+from vibepod.core import project_trust
+from vibepod.utils.console import visible
 
 
 def get_config_root() -> Path:
@@ -292,7 +296,10 @@ def _migrate_legacy_agent_keys(mapping: dict[str, Any], merge: Callable[[Any, An
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    content = path.read_text(encoding="utf-8")
+    return _parse_yaml(path.read_text(encoding="utf-8"))
+
+
+def _parse_yaml(content: str) -> dict[str, Any]:
     if not content.strip():
         return {}
     loaded = yaml.safe_load(content)
@@ -374,13 +381,57 @@ def get_project_config_path(cwd: Path | None = None) -> Path:
     return base / PROJECT_CONFIG_FILE
 
 
+_stderr_console = Console(stderr=True)
+_untrusted_notices: set[tuple[str, str]] = set()
+
+
+def _shown(text: str) -> str:
+    """Return a key name or path from a project, safe to print with markup."""
+    return escape(visible(text, multiline=False))
+
+
+def _load_project_yaml(path: Path) -> dict[str, Any]:
+    """Load a project config; untrusted, only the keys that are safe without trust.
+
+    The file is read once, so the content that is checked is the content that
+    applies. The notice goes to stderr once per file content and process:
+    ``--json`` output and the ACP stream stay clean.
+    """
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    loaded = _parse_yaml(content.decode("utf-8"))
+    project_dir = path.parent.parent
+    if not loaded or project_trust.is_trusted(get_config_root(), project_dir, content):
+        return loaded
+    dropped = project_trust.untrusted_keys(loaded)
+    if dropped:
+        notice = (str(path), project_trust.config_digest(content))
+        if notice not in _untrusted_notices:
+            _untrusted_notices.add(notice)
+            shown = ", ".join(dropped[:6]) + (
+                f" and {len(dropped) - 6} more" if len(dropped) > 6 else ""
+            )
+            _stderr_console.print(
+                f"[yellow]Not applying {_shown(shown)} from {_shown(str(path))}: this "
+                "project config is not trusted. Review it, then run "
+                f"`vp config trust {_shown(str(project_dir))}`.[/yellow]",
+                highlight=False,
+                soft_wrap=True,
+            )
+    return project_trust.safe_subset(loaded)
+
+
 def load_project_config(workspace: Path) -> dict[str, Any]:
-    """Return the raw project config committed in *workspace*, without merging.
+    """Return the project config committed in *workspace*, without merging.
 
     get_config merges the project file of the *current* directory; use this
     when the relevant project lives elsewhere (e.g. ``vp run -w /other``).
+    Like get_config, it leaves out the keys that need trust until the file is
+    trusted (see ``vibepod.core.project_trust``).
     """
-    return _load_yaml(workspace / PROJECT_CONFIG_FILE)
+    return _load_project_yaml(workspace / PROJECT_CONFIG_FILE)
 
 
 def get_config() -> dict[str, Any]:
@@ -391,7 +442,7 @@ def get_config() -> dict[str, Any]:
 
     project_path = get_project_config_path()
     if project_path.exists():
-        config = deep_merge(config, _load_yaml(project_path))
+        config = deep_merge(config, _load_project_yaml(project_path))
 
     config = _apply_env(config)
     return config

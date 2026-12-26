@@ -10,8 +10,12 @@ toolchains, CLIs — by committing a `FROM`-less Dockerfile fragment:
     └── Dockerfile      # per-agent: wins over the shared one for claude
 ```
 
-On `vp run` (and `vp task create`), VibePod appends the fragment to the agent's
-base image and builds a workspace-local image tagged
+An overlay is built only once you have trusted the project with
+`vp config trust`, since it decides what the agent runs
+([details](../configuration.md#trusting-a-project-config)); until then the
+agent runs in its base image. After that, on `vp run` (and `vp task create`),
+VibePod appends the fragment to the agent's base image and builds a
+workspace-local image tagged
 `localhost/vibepod/overlay-<agent>-<project>:<hash>` (the explicit `localhost/`
 registry keeps Podman from resolving the name against `docker.io`). `<project>`
 is the workspace directory name, lowercased and reduced to characters a
@@ -64,7 +68,7 @@ machine or may point outside the committed project.
 
 - `vp list` — shows a **Project Overlays** table for the current project: the
   overlay image each agent resolves to, and whether it is `built`, `not built`,
-  `disabled`, or still waiting on its base image (`base not pulled` — the hash
+  `disabled`, `not trusted` (run `vp config trust`), or still waiting on its base image (`base not pulled` — the hash
   follows the base image id, so until that image is local only the repository
   name is known)
 - `vp run <agent> --no-overlay` — skip the overlay for one run
