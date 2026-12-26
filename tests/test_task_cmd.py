@@ -440,7 +440,10 @@ def test_task_create_refuses_a_writable_volume_with_the_workspace_git_metadata(
     tmp_task_store,
 ) -> None:
     """The project config can name volumes, and the agent can write it."""
-    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True, env=clean)
+    # The global config could turn the protection off.
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp"))
     monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
     stub = _CapturingDockerManager()
     cfg = _make_config()

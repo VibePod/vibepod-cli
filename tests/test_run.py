@@ -1250,7 +1250,8 @@ def test_run_refuses_a_writable_volume_with_the_workspace_git_metadata(
     """Mounted again at another path, .git/config would be writable there."""
     workspace = _tmp_config_root / "workspace"
     workspace.mkdir()
-    subprocess.run(["git", "init", "--quiet", str(workspace)], check=True)
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    subprocess.run(["git", "init", "--quiet", str(workspace)], check=True, env=clean)
     monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
     stub = _PortCapturingManager()
     monkeypatch.setattr(run_cmd, "get_config", lambda: _volumes_config(None))
