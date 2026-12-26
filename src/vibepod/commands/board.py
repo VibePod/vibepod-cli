@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 import docker.errors
 import typer
+from rich.markup import escape
 from rich.prompt import Confirm
 
 from vibepod.commands import task as task_cmd
@@ -205,7 +206,10 @@ def _duration(value: str, option: str) -> int | None:
 
 
 def _say(level: str, message: str) -> None:
-    {"success": success, "warning": warning, "error": error}.get(level, info)(message)
+    # Messages quote titles from the board and file names that agents chose. Neither is markup,
+    # and a control character in one is not for the terminal to act on.
+    text = "".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in message)
+    {"success": success, "warning": warning, "error": error}.get(level, info)(escape(text))
 
 
 def _ensure_allowed(repo: Path) -> None:

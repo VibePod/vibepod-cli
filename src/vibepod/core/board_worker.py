@@ -2356,6 +2356,10 @@ class BoardWorker:
             head = str(request.get("headSha") or "") or worktrees.branch_commit(repo, branch)
             remote_url = str(request.get("repositoryRemoteUrl") or "") or None
             try:
+                if head is None:
+                    # Gone since the repository was found; one that comes back is not pushed
+                    # without being checked.
+                    raise worktrees.PushError(f"missing commit: there is no branch {branch}")
                 self._check_ci_changes(repo, head, remote_url)
                 with self._keepalive():
                     pushed = worktrees.push_branch(
@@ -2388,10 +2392,10 @@ class BoardWorker:
             self.summary.push_failed.append(branch)
             self.say("warning", f"Could not push {branch} of {key}: {error}")
 
-    def _check_ci_changes(self, repo: Path, commit: str | None, remote_url: str | None) -> None:
+    def _check_ci_changes(self, repo: Path, commit: str, remote_url: str | None) -> None:
         """Refuses to push a commit that changes CI configuration: CI runs the pushed version,
         with the repository's secrets, and only agents have looked at it so far."""
-        if self.options.push_ci_changes or commit is None:
+        if self.options.push_ci_changes:
             return
         changed = worktrees.ci_changes(repo, commit, remote_url)
         if changed:

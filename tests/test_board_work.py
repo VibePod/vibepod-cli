@@ -4818,6 +4818,104 @@ def test_a_link_in_place_of_the_workflows_counts_as_a_ci_change(repo: Path) -> N
     assert worktrees.ci_changes(repo, "issue-7") == [".github/workflows"]
 
 
+def _with_default_branch(repo: Path, github: Path) -> None:
+    git(repo, "remote", "add", "origin", str(github))
+    git(repo, "push", "--quiet", "origin", "main")
+    git(repo, "fetch", "--quiet", "origin")
+    git(repo, "remote", "set-head", "origin", "main")
+
+
+def test_a_submodule_in_place_of_the_workflows_counts_whatever_the_settings_say(
+    repo: Path,
+    github: Path,
+) -> None:
+    _with_default_branch(repo, github)
+    git(repo, "checkout", "--quiet", "-B", "issue-7", "main")
+    commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},.github/workflows")
+    git(repo, "commit", "--quiet", "-m", "Submodule")
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+
+    assert worktrees.ci_changes(repo, "issue-7") == [".github/workflows"]
+
+
+@pytest.mark.parametrize("default_known", [True, False])
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_check(
+    repo: Path,
+    github: Path,
+    default_known: bool,
+) -> None:
+    if default_known:
+        _with_default_branch(repo, github)
+    parent = _ci_change(repo, ".github/workflows/ci.yml")
+    blob = git(repo, "rev-parse", f"{parent}:.github/workflows/ci.yml")
+
+    def run(*args: str, stdin: bytes | None = None) -> bytes:
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            env=worktrees.git_env(),
+            input=stdin,
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    # Written into the tree, as not every file system takes such a name.
+    entries = run("ls-tree", "-z", parent) + f"100644 blob {blob}\t".encode() + b"odd-\xff.py\0"
+    tree = run("mktree", "-z", stdin=entries).decode().strip()
+    sha = run("commit-tree", tree, "-p", parent, "-m", "Odd").decode().strip()
+
+    assert worktrees.ci_changes(repo, sha) == [".github/workflows/ci.yml"]
+
+
+def test_a_branch_that_vanishes_before_the_check_is_not_pushed(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+    monkeypatch,
+) -> None:
+    git(repo, "remote", "add", "origin", str(github))
+    handed_over(board, repo, repositoryRemoteUrl=str(github))
+    board.card("VP-1")["headSha"] = None
+    real = worktrees.branch_commit
+    asked: list[str] = []
+
+    def vanishing(where: Path, branch: str) -> str | None:
+        # There when the repository is looked up, gone when its commit is asked for.
+        asked.append(branch)
+        return real(where, branch) if len(asked) == 1 else None
+
+    pushes: list[str] = []
+    monkeypatch.setattr(worktrees, "branch_commit", vanishing)
+    monkeypatch.setattr(worktrees, "push_branch", lambda *a, **k: pushes.append("pushed"))
+    worker, _ = work(server, FakeRunner(lambda path, prompt: (0, "")), repo)
+    asked.clear()
+    worker._serve_push(
+        {
+            "id": "1",
+            "branch": "issue-7",
+            "taskKey": "VP-1",
+            "status": "claimed",
+            "repositoryRemoteUrl": str(github),
+        },
+        held=True,
+    )
+
+    assert pushes == []
+    assert worker.summary.push_failed == ["issue-7"]
+
+
+def test_messages_are_printed_as_they_are(capsys) -> None:
+    # A closing tag without an opening one would raise; the rest would vanish or act.
+    board_cmd._say("warning", "held: .github/workflows/[/red].yml [bold] \x1b]0;title\x07 end\\")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "[/red].yml [bold]" in out
+    assert out.endswith("end\\")
+    assert "\x1b]0" not in out
+    assert "\x07" not in out
+
+
 def test_ci_changes_counts_every_ci_file_without_a_known_default_branch(repo: Path) -> None:
     sha = _ci_change(repo, ".github/workflows/ci.yml")
     assert worktrees.ci_changes(repo, sha) == [".github/workflows/ci.yml"]

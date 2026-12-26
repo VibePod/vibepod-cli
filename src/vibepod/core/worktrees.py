@@ -823,16 +823,38 @@ def ci_changes(repo: Path, commit: str, remote_url: str | None = None) -> list[s
     """The CI configuration files `commit` changes compared to where it left the remote's
     default branch, as last fetched. Where that branch is unknown or shares no history with
     the commit, every CI file the commit holds counts as changed."""
+
+    def listed(*args: str) -> subprocess.CompletedProcess[bytes]:
+        # In bytes: git takes any name, and one that is not UTF-8 must not stop the worker.
+        return subprocess.run(
+            ["git", *SAFE_CONFIG, *args],
+            cwd=repo,
+            env=git_env(),
+            capture_output=True,
+            check=False,
+        )
+
     default = remote_default_branch(repo, push_remote(repo, remote_url))
     result = None
     if default is not None:
-        spec = f"refs/remotes/{default}...{commit}"
-        result = _run(repo, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", spec)
+        result = listed(
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            # A submodule can take the place of a CI directory, whatever `diff.ignoreSubmodules`
+            # or `.gitmodules` say about showing it.
+            "--ignore-submodules=none",
+            "-z",
+            f"refs/remotes/{default}...{commit}",
+        )
     if result is None or result.returncode != 0:
-        result = _run(repo, "ls-tree", "-r", "--name-only", "-z", "--full-tree", commit)
+        result = listed("ls-tree", "-r", "--name-only", "-z", "--full-tree", commit)
     if result.returncode != 0:
-        raise GitError(f"Could not list the files of {commit[:12]}: {result.stderr.strip()}")
-    return [path for path in result.stdout.split("\0") if _is_ci_config(path)]
+        reason = result.stderr.decode("utf-8", "replace").strip()
+        raise GitError(f"Could not list the files of {commit[:12]}: {reason}")
+    paths = (name.decode("utf-8", "replace") for name in result.stdout.split(b"\0"))
+    return [path for path in paths if _is_ci_config(path)]
 
 
 def push_env(hidden: tuple[str, ...] = (), ssh_configured: bool = False) -> dict[str, str]:
