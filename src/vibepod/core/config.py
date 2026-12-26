@@ -38,6 +38,9 @@ def _default_config() -> dict[str, Any]:
         "log_level": "info",
         "no_color": False,
         "selinux_relabel": False,
+        # More workspace paths for the report of changed files that run on the host
+        # (core/host_files.py); a folder ends with "/".
+        "watch": [],
         "agents": {
             "claude": {
                 "enabled": True,

@@ -417,6 +417,33 @@ vp run <agent> -- <agent-flag> <value>
 For concrete syntax, check the agent's own CLI help. For example, Claude and
 Codex both accept model flags, but their exact flag names and values differ.
 
+## Files that run on your host
+
+An agent can't reach your machine from its container, but it can change files
+in the workspace that programs on your machine run later. When a `vp run`
+session ends, VibePod lists the ones the session added or changed, for
+example:
+
+```text
+Changed files that run on your host: .envrc (added), package.json (scripts). Check them before you run them.
+```
+
+Nothing is printed when none of them changed, and nothing is blocked. The
+check covers `Makefile`, `justfile`, `Taskfile.yml`, `package.json` (noting
+when its `scripts` changed), `setup.py`, `noxfile.py`, `.envrc`,
+`.pre-commit-config.yaml`, `.git/config`, and the files under `.git/hooks/`, `.vscode/`, `.idea/`,
+`.devcontainer/`, `.claude/`, `.cursor/`, `.husky/`, `.github/workflows/`,
+`.venv/bin/` and `venv/bin/`. Add your own with `watch:` in the config. Only
+these paths are read, at launch and at exit, so a large workspace doesn't slow
+the check down. Symlinks are recorded by where they point and never followed,
+and a folder holds at most 2,000 checked files.
+
+For `vp task`, the hashes are kept with the task, and `vp task status` lists
+the changes once the task has ended (`host_file_changes` with `--json`). It
+compares against the files as they are when you run it. Detached sessions
+(`vp run -d`) and ACP sessions have no end that VibePod sees, so they get no
+report.
+
 ## Init scripts before startup
 
 Use `agents.<agent>.init` to run shell commands in the container before the agent launches. This is useful for installing extra tools in a custom image workflow.

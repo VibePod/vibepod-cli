@@ -15,7 +15,7 @@ from rich.prompt import Confirm, Prompt
 
 from vibepod import __version__
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
-from vibepod.core import skills_engine
+from vibepod.core import host_files, skills_engine
 from vibepod.core.acp import AcpClientChannel
 from vibepod.core.agents import (
     AGENT_SPECS,
@@ -1295,6 +1295,13 @@ def run(
         launch_labels[_STRICT_NETWORK_LABEL] = "true"
         launch_labels[_STRICT_NETWORK_NAME_LABEL] = agent_network
     auto_remove = bool(config.get("auto_remove", True))
+    # Files on the host that run later, hashed before the agent starts and compared once it
+    # exits; a detached or ACP session has no end here to report at.
+    host_before = (
+        None
+        if acp or detach
+        else host_files.snapshot(workspace_path, host_files.watched_paths(config, agent_cfg))
+    )
     try:
         container = manager.run_agent(
             agent=selected_agent,
@@ -1482,6 +1489,9 @@ def run(
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
 
+    if host_before is not None:
+        _report_host_files(workspace_path, host_before, config, agent_cfg)
+
     if selected_agent == "claude" and "setup-token" in passthrough_args and exit_reason == "normal":
         _capture_claude_setup_token(config_dir)
 
@@ -1491,6 +1501,19 @@ def run(
     if acp and exit_code != 0:
         # Surface adapter failures to the ACP client instead of exiting 0.
         raise typer.Exit(exit_code)
+
+
+def _report_host_files(
+    workspace: Path,
+    before: dict[str, str],
+    config: dict[str, Any],
+    agent_cfg: dict[str, Any],
+) -> None:
+    """Points out the files that run on the host and that the session added or changed."""
+    after = host_files.snapshot(workspace, host_files.watched_paths(config, agent_cfg))
+    line = host_files.report(host_files.changes(before, after))
+    if line:
+        warning(line)
 
 
 def _read_masked_line(prompt: str) -> str:

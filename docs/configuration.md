@@ -38,6 +38,11 @@ auto_remove: true
 # Primary Docker network created and used by VibePod
 network: vibepod-network
 
+# More workspace paths to check when a session ends, besides the built-in list of
+# files that run on your host (see Agents). A folder ends with "/";
+# agents.<agent>.watch adds paths for one agent.
+watch: []
+
 # Log level: debug | info | warning | error
 log_level: info
 

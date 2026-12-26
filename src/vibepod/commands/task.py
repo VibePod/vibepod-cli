@@ -20,6 +20,7 @@ from rich.table import Table
 from vibepod import __version__
 from vibepod.commands.stop import _release_herdr_entries
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING
+from vibepod.core import host_files
 from vibepod.core.agents import (
     AGENT_SPECS,
     agent_config_dir,
@@ -917,6 +918,10 @@ def launch_task(
             launch_labels[STRICT_NETWORK_LABEL] = "true"
             launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
         try:
+            host_before = host_files.snapshot(
+                workspace_path,
+                host_files.watched_paths(config, agent_cfg),
+            )
             container = manager.run_agent(
                 agent=selected,
                 image=image,
@@ -996,6 +1001,10 @@ def launch_task(
                 status=initial_status,
                 started_at=_state_timestamp(state, "StartedAt"),
             )
+            try:
+                store.save_host_files(record.id, host_before)
+            except Exception as exc:
+                warning(f"Could not keep the hashes of the files that run on the host: {exc}")
         except Exception as exc:
             error(f"Failed to persist task record: {exc}. Stopping container {container.name}.")
             try:
@@ -1254,6 +1263,10 @@ def task_status(
                 payload["status"] = "removed"
                 payload["exit_code"] = None
 
+    changed = _host_file_changes(store, record, str(payload.get("status")))
+    if changed is not None:
+        payload["host_file_changes"] = [change.describe() for change in changed]
+
     if as_json:
         print(_json.dumps(payload, indent=2))
         return
@@ -1266,6 +1279,27 @@ def task_status(
     if payload.get("exit_code") is not None:
         info(f"Exit code:  {payload['exit_code']}")
     info(f"Created:    {record.created_at}")
+    line = host_files.report(changed or [])
+    if line:
+        warning(line)
+
+
+def _host_file_changes(
+    store: TaskStore,
+    record: TaskRecord,
+    status: str,
+) -> list[host_files.Change] | None:
+    """The files that run on the host and changed since the task started, once it ended;
+    None while it runs or when its launch kept no hashes."""
+    if status not in TERMINAL_TASK_STATUSES and status != "removed":
+        return None
+    before = store.host_files(record.id)
+    if before is None:
+        return None
+    config = get_config()
+    agent_cfg = config.get("agents", {}).get(record.agent, {})
+    paths = host_files.watched_paths(config, agent_cfg if isinstance(agent_cfg, dict) else {})
+    return host_files.changes(before, host_files.snapshot(Path(record.workspace), paths))
 
 
 @app.command("cancel")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,6 +57,8 @@ _MIGRATION_COLUMNS: Final[dict[str, str]] = {
     "image_tag": "TEXT",
     "image_hash": "TEXT",
     "agent_version": "TEXT",
+    # JSON: hashes of the workspace files that run on the host, taken at launch.
+    "host_files": "TEXT",
 }
 
 
@@ -141,6 +144,28 @@ class TaskStore:
         conn.executescript(_SCHEMA)
         self._migrate_schema(conn)
         return conn
+
+    def save_host_files(self, task_id: str, hashes: dict[str, str]) -> None:
+        """Keeps the launch's hashes of the files that run on the host (core/host_files.py)."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET host_files = ? WHERE id = ?",
+                (json.dumps(hashes, sort_keys=True), task_id),
+            )
+
+    def host_files(self, task_id: str) -> dict[str, str] | None:
+        """The hashes `save_host_files` kept for the task, or None."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT host_files FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None or not row["host_files"]:
+            return None
+        try:
+            data = json.loads(row["host_files"])
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {str(key): str(value) for key, value in data.items()}
 
     def _migrate_schema(self, conn: sqlite3.Connection) -> None:
         if add_missing_columns(conn, "tasks", _MIGRATION_COLUMNS):
