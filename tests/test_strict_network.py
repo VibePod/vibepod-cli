@@ -909,6 +909,8 @@ def test_prepare_strict_network_warns_about_a_network_created_without_isolation(
 
     assert len(warnings) == 1
     assert f"docker network rm {INTERNAL}" in warnings[0]
+    # Docker removes no network with a container on it, and the proxy is on this one.
+    assert "`vp stop --all`" in warnings[0]
 
 
 def test_prepare_strict_network_says_so_when_the_engine_version_is_unknown(monkeypatch) -> None:

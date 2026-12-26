@@ -699,8 +699,8 @@ def prepare_strict_network(manager: Any, network_name: str, *, extra_network: st
         gaps.append(
             f"Network {internal} has no gateway isolation, so services listening on the "
             "Docker host stay reachable from strict containers. If it predates Docker "
-            f"Engine 28.0, remove it once no container uses it (`docker network rm {internal}`) "
-            "and VibePod recreates it isolated.",
+            "Engine 28.0, stop what uses it, the proxy included (`vp stop --all`), and remove "
+            f"it (`docker network rm {internal}`); VibePod recreates it isolated.",
         )
     elif not isolated and forwards_dns is None:
         gaps.append(_cannot_isolate(version))
