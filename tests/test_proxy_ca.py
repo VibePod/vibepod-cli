@@ -134,7 +134,8 @@ def test_exposure_notice_shows_once_for_a_ca_from_before(tmp_path: Path, capsys)
     launch.warn_if_proxy_ca_exposed(ca_dir)
     launch.warn_if_proxy_ca_exposed(ca_dir)
 
-    out = capsys.readouterr().out
+    # Rich wraps a long CA path (Windows temp dirs), so lines are joined first.
+    out = " ".join(capsys.readouterr().out.split())
     assert out.count("vp proxy rotate-ca") == 1
     assert "earlier VibePod" in out
 
