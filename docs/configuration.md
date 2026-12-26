@@ -51,6 +51,10 @@ no_color: false
 # SELinux in the quickstart before enabling it.
 selinux_relabel: false
 
+# Mount .git/config, .git/hooks and .git/info read-only in the workspace
+# (default: true, global config only). See Git metadata below.
+protect_git: true
+
 agents:
   claude:
     enabled: true
@@ -465,6 +469,74 @@ To make the workspace itself available at its host path as well as at `/workspac
     A committed `.vibepod/config.yaml` can request mounts of sensitive host paths
     such as `~/.ssh`. Review its `volumes` settings before running an agent in
     a project you did not write, including settings inherited from global config.
+
+## Git metadata
+
+Your workspace is your own working copy, and git on your machine runs programs
+that the repository names: hooks, `core.fsmonitor`, `core.pager`, filters. If
+an agent could write `.git/config`, a shell prompt or editor that calls
+`git status` would run its command on the host.
+
+`vp run` and `vp task` therefore mount `.git/config`, `.git/hooks` and
+`.git/info` read-only, for submodules and linked worktrees too, and make sure
+the agent cannot swap the `.git` directory for its own. Once
+`extensions.worktreeConfig` is set, as `git sparse-checkout` does, git also
+reads `config.worktree` files; these are read-only as well, and VibePod creates
+missing ones empty so that the agent cannot create them. The same goes for the
+files this configuration includes (`include.path`, `includeIf`) where they are
+in the workspace, at any depth; every `includeIf` counts, whatever its
+condition, since the agent can switch branches. The `.git` file in
+each submodule's working tree, which tells git where the submodule's metadata
+is, is read-only too, and the directories that lead to it cannot be renamed or
+removed. A submodule that keeps its metadata in a `.git` directory of its own
+gets the same protection as the workspace. VibePod finds submodules in the
+index, as `git status` does, with `git ls-files` and the repository's
+fsmonitor and hooks turned off. The agent can still create a `commondir` file
+in a git directory, which would send git on the host to a configuration of its
+choosing. VibePod renames such a file to `commondir.removed-by-vibepod` before
+each launch, with a warning, and when the agent's container exits: a small
+background process, started after the container is created and before it
+starts, waits for it for as long as it runs, and an attached `vp run` also does
+it as it ends. If that process cannot be started, the container is removed
+without having started and the launch fails. While the agent runs, git on the
+host in that workspace can still be redirected. Commits, branches,
+stashes, fetches and `git worktree add` work as usual. What changes for the
+agent:
+
+- `git config`, `git remote add`, `git branch -m` and `git sparse-checkout`
+  fail with "could not write config file". For a commit identity the agent can
+  use `git config --global`, which stays in its container.
+- `git push -u` and `git checkout -b x origin/x` do their work but do not record
+  the upstream branch.
+- Tools that install git hooks (husky, pre-commit) fail in the container; run
+  them on the host.
+- Files that the git configuration includes from the working tree cannot be
+  changed, not even by `git checkout` or `git pull`.
+- Submodules cannot be moved or removed (`git mv`, `git rm`), and moving a file
+  into or out of a directory that leads to a submodule fails with "Invalid
+  cross-device link" (`mv` copies instead).
+
+A writable volume of your own (`--volume`, `agents.<agent>.volumes`) that holds
+these read-only files or lies among them, such as the workspace itself or a
+directory above it, would make them writable at its own path. VibePod does not
+launch with one; mount it read-only instead.
+
+For a session that needs any of this, launch with `VP_PROTECT_GIT=false`, or set
+`protect_git: false` in the global config. In `.vibepod/config.yaml` the setting
+is ignored, since agents can write that file.
+
+This covers the repository's own git metadata. Agents can still write other
+files that host tools run, such as `package.json` scripts, `.vscode/tasks.json`
+or a hooks directory inside the working tree that `core.hooksPath` points to.
+Look at those before you use them.
+
+An agent can also create a repository of its own anywhere in the workspace:
+git on the host uses a `.git` file or directory in a subdirectory when it runs
+there. If the agent also adds a submodule entry for that directory to the
+index, which it has to be able to write, `git status` in the top directory runs
+git there too, since it looks into every submodule. A repository nested in the
+workspace that is not a submodule of it, such as an ignored clone, is not
+protected either.
 
 ## Session and task records
 

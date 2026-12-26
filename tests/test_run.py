@@ -19,7 +19,7 @@ from vibepod.cli import app
 from vibepod.commands import run as run_cmd
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
 from vibepod.core import acp as acp_mod
-from vibepod.core import launch, skills_engine
+from vibepod.core import git_guard, launch, skills_engine
 from vibepod.core.acp import AcpClientChannel
 from vibepod.core.agents import get_agent_spec, rootless_podman_identity
 from vibepod.core.docker import DockerClientError, DockerManager
@@ -33,6 +33,7 @@ from vibepod.core.docker import DockerClientError, DockerManager
 def _allow_all_dirs(monkeypatch):
     """Patch is_dir_allowed to return True so permission prompts don't break unrelated tests."""
     monkeypatch.setattr(run_cmd, "is_dir_allowed", lambda p: True)
+    monkeypatch.setattr(run_cmd, "start_redirect_watcher", lambda *args: None)
 
 
 def test_docker_module_imports_without_posix_tty_modules(
@@ -1242,6 +1243,30 @@ def test_run_mounts_configured_and_flag_volumes(monkeypatch, _tmp_config_root) -
     ]
 
 
+def test_run_refuses_a_writable_volume_with_the_workspace_git_metadata(
+    monkeypatch,
+    _tmp_config_root,
+) -> None:
+    """Mounted again at another path, .git/config would be writable there."""
+    workspace = _tmp_config_root / "workspace"
+    workspace.mkdir()
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    subprocess.run(["git", "init", "--quiet", str(workspace)], check=True, env=clean)
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    stub = _PortCapturingManager()
+    monkeypatch.setattr(run_cmd, "get_config", lambda: _volumes_config(None))
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+
+    result = CliRunner().invoke(
+        app,
+        ["run", "claude", "-w", str(workspace), "--detach", "-v", f"{workspace}:/alias"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "writable" in result.output
+    assert stub.run_kwargs is None
+
+
 @pytest.mark.parametrize("target", ["/workspace", "//workspace", "/workspace/"])
 def test_run_rejects_volume_over_managed_mount(monkeypatch, _tmp_config_root, target) -> None:
     workspace = _tmp_config_root / "workspace"
@@ -1866,6 +1891,7 @@ class _StubDockerManager:
         self.pulled: list[str] = []
         self.rootless_podman = rootless_podman
         self.run_kwargs: dict | None = None
+        self.started = False
         self._container = type(
             "_Container",
             (),
@@ -1894,6 +1920,9 @@ class _StubDockerManager:
 
     def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
         self.run_kwargs = kwargs
+        if kwargs.get("before_start") is not None:
+            kwargs["before_start"](self._container)  # raises: the container never starts
+        self.started = True
         return self._container
 
     def networks_with_running_containers(self) -> list[str]:
@@ -4725,3 +4754,114 @@ def test_acp_with_workspace_system_path_adds_no_duplicate_mount(monkeypatch, _ac
 
     assert captured["workspace_mount_path"] == str(_acp_env)
     assert all(bind != str(_acp_env) for _, bind, _ in captured["extra_volumes"])
+
+
+def _protect(monkeypatch, protected: bool = True) -> list[tuple[str, Path, list[Path]]]:
+    """Pretend the workspace has git metadata to protect; returns the watchers started."""
+    started: list[tuple[str, Path, list[Path]]] = []
+
+    def mounts(workspace, targets, volumes=(), found=None):
+        if not protected:
+            return []
+        if found is not None:
+            found.append(workspace / ".git")
+        return [(str(workspace / ".git/config"), "/workspace/.git/config", "ro")]
+
+    monkeypatch.setattr(run_cmd, "git_guard_mounts", mounts)
+    monkeypatch.setattr(
+        run_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): started.append(
+            (container_id, workspace, list(known)),
+        ),
+    )
+    return started
+
+
+@pytest.mark.parametrize("detach", [True, False])
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_run_disarms_git_redirects_when_it_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    protected: bool,
+    detach: bool,
+) -> None:
+    """A watcher takes out the `commondir` a run leaves, whether `vp` waits for it or not."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    started = _protect(monkeypatch, protected)
+    restored: list[tuple[Path, list[Path]]] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "restore_git_redirects",
+        lambda workspace, known=(): restored.append((workspace, list(known))),
+    )
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=detach)
+
+    workspace = tmp_path.resolve()
+    assert started == ([("abc123", workspace, [workspace / ".git"])] if protected else [])
+    # An attached run also disarms as it ends, with the git directories found at launch.
+    expected = [(workspace, [workspace / ".git"] if protected else [])]
+    assert restored == ([] if detach else expected)
+
+
+def test_the_watcher_runs_before_the_agent_does(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The agent can plant a `commondir` as soon as it starts."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    _protect(monkeypatch)
+    agent_started: list[bool] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): agent_started.append(stub.started),
+    )
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert agent_started == [False]
+
+
+def test_an_agent_without_its_watcher_never_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Nothing would disarm what it plants."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    _protect(monkeypatch)
+
+    def no_watcher(container_id, workspace, known=()):
+        raise git_guard.WatcherNotStarted("Resource temporarily unavailable")
+
+    monkeypatch.setattr(run_cmd, "start_redirect_watcher", no_watcher)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert exc_info.value.exit_code == 1
+    assert stub.started is False
+
+
+def test_the_watcher_starts_before_a_container_that_exits_at_once_stops_the_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An init command can plant a `commondir` and exit before `vp` attaches."""
+    stub = _StubDockerManager()
+    type(stub._container).status = "exited"
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    started = _protect(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert [container_id for container_id, _, _ in started] == ["abc123"]

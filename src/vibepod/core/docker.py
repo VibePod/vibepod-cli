@@ -26,6 +26,7 @@ from vibepod.constants import CONTAINER_LABEL_MANAGED, agent_ids
 docker: Any | None
 APIError: type[Exception]
 DockerException: type[Exception]
+ImageNotFound: type[Exception]
 NotFound: type[Exception]
 termios: Any | None
 tty: Any | None
@@ -62,16 +63,19 @@ try:
     import docker as _docker
     from docker.errors import APIError as _APIError
     from docker.errors import DockerException as _DockerException
+    from docker.errors import ImageNotFound as _ImageNotFound
     from docker.errors import NotFound as _NotFound
 except ImportError:  # pragma: no cover - handled at runtime
     docker = None
     APIError = Exception
     DockerException = Exception
+    ImageNotFound = Exception
     NotFound = Exception
 else:
     docker = _docker
     APIError = _APIError
     DockerException = _DockerException
+    ImageNotFound = _ImageNotFound
     NotFound = _NotFound
 
 #: docker-py's stream ids of the multiplexed (no-TTY) attach protocol, and the
@@ -1883,7 +1887,13 @@ class DockerManager:
         workspace_mount_path: str | None = None,
         start: bool = True,
         tty: bool = True,
+        before_start: Callable[[Any], None] | None = None,
     ) -> Any:
+        """Create the agent's container and start it, unless *start* is False.
+
+        *before_start* is called with the container once it exists and before it starts. When it
+        raises, the container is removed without having run, and the error goes on.
+        """
         container_name = name or f"vibepod-{agent}-{uuid4().hex[:8]}"
 
         labels = {
@@ -1967,7 +1977,13 @@ class DockerManager:
 
                 created = self.client.api.create_container(**create_kwargs)
                 container_id = created["Id"]
-                if start:
+                if before_start is not None:
+                    self._start_prepared(
+                        self.client.containers.get(container_id),
+                        before_start,
+                        (lambda: self.client.api.start(container_id)) if start else None,
+                    )
+                elif start:
                     self.client.api.start(container_id)
                 return self.client.containers.get(container_id)
 
@@ -2001,9 +2017,42 @@ class DockerManager:
             if entrypoint:
                 run_kwargs["entrypoint"] = entrypoint
 
-            return self.client.containers.run(**run_kwargs)
+            if before_start is None:
+                return self.client.containers.run(**run_kwargs)
+            # What containers.run does, with *before_start* between creating and starting.
+            try:
+                container = self.client.containers.create(**run_kwargs)
+            except ImageNotFound:
+                self.client.images.pull(image, platform=platform)
+                container = self.client.containers.create(**run_kwargs)
+            self._start_prepared(container, before_start, container.start)
+            return container
         except APIError as exc:
             raise DockerClientError(f"Failed to start container: {exc}") from exc
+
+    @staticmethod
+    def _start_prepared(
+        container: Any,
+        before_start: Callable[[Any], None],
+        start: Callable[[], Any] | None,
+    ) -> None:
+        """Call *before_start*, then *start*; when either fails, remove the container.
+
+        So the container never runs without what *before_start* set up for it.
+        """
+        try:
+            before_start(container)
+            if start is not None:
+                start()
+        except BaseException:
+            try:
+                container.remove(force=True)
+            except Exception as exc:
+                from vibepod.utils.console import warning
+
+                name = getattr(container, "name", container)
+                warning(f"The container {name} was not started, and could not be removed: {exc}")
+            raise
 
     def stop_agent(self, agent: str, force: bool = False) -> int:
         stopped = 0

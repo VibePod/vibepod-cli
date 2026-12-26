@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,9 @@ from typer.testing import CliRunner
 
 from vibepod.cli import app
 from vibepod.commands import task as task_cmd
+from vibepod.core import git_guard
 from vibepod.core.agents import AGENT_SPECS
+from vibepod.core.docker import DockerClientError
 from vibepod.core.tasks import TaskStore
 
 # ---------------------------------------------------------------------------
@@ -29,6 +32,7 @@ def _allow_all_dirs(monkeypatch):
         "_start_timeout_watcher",
         lambda task_id, timeout_seconds: None,
     )
+    monkeypatch.setattr(task_cmd, "start_redirect_watcher", lambda *args: None)
 
 
 @pytest.fixture
@@ -69,6 +73,7 @@ class _CapturingDockerManager:
 
     def __init__(self) -> None:
         self.run_kwargs: dict | None = None
+        self.started = False
 
     def ensure_network(self, name: str) -> None:
         pass
@@ -95,7 +100,7 @@ class _CapturingDockerManager:
 
     def run_agent(self, **kwargs):
         self.run_kwargs = kwargs
-        return type(
+        container = type(
             "_Container",
             (),
             {
@@ -108,6 +113,10 @@ class _CapturingDockerManager:
                 "logs": lambda self, **kw: b"",
             },
         )()
+        if kwargs.get("before_start") is not None:
+            kwargs["before_start"](container)  # raises: the container never starts
+        self.started = True
+        return container
 
 
 class _NoSocketMountManager(_CapturingDockerManager):
@@ -431,6 +440,70 @@ def test_task_create_mounts_configured_volumes(monkeypatch, tmp_path, tmp_task_s
     assert ("cache", "/cache", "rw") in extra_volumes
 
 
+def test_task_create_refuses_a_writable_volume_with_the_workspace_git_metadata(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """The project config can name volumes, and the agent can write it."""
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True, env=clean)
+    # The global config could turn the protection off.
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp"))
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    stub = _CapturingDockerManager()
+    cfg = _make_config()
+    cfg["agents"]["claude"]["volumes"] = [".:/alias"]
+    monkeypatch.setattr(task_cmd, "get_config", lambda: cfg)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.task_create(agent="claude", prompt="do the thing", workspace=tmp_path)
+
+    assert stub.run_kwargs is None
+    assert tmp_task_store.list() == []
+
+
+def test_a_board_clone_refuses_a_writable_volume_with_its_protected_git_files(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+) -> None:
+    """`vp board work` mounts the clone's git files read-only itself; a volume must not undo it."""
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path / "vp"))
+    monkeypatch.delenv("VP_PROTECT_GIT", raising=False)
+    clone = tmp_path / "clone"
+    (clone / ".git" / "hooks").mkdir(parents=True)
+    (clone / ".git" / "config").write_text("")
+    board_mounts = [
+        (str(clone / ".git" / "config"), "/workspace/.git/config", "ro"),
+        (str(clone / ".git" / "hooks"), "/workspace/.git/hooks", "ro"),
+    ]
+    stub = _CapturingDockerManager()
+    cfg = _make_config()
+    cfg["agents"]["claude"]["volumes"] = [".:/alias"]
+    monkeypatch.setattr(task_cmd, "get_config", lambda: cfg)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.launch_task(
+            agent="claude",
+            prompt="do the thing",
+            workspace=clone,
+            extra_mounts=board_mounts,
+        )
+    assert stub.run_kwargs is None
+
+    cfg["agents"]["claude"]["volumes"] = [".:/alias:ro"]
+    task_cmd.launch_task(
+        agent="claude",
+        prompt="do the thing",
+        workspace=clone,
+        extra_mounts=board_mounts,
+    )
+    assert stub.run_kwargs is not None
+
+
 def test_task_create_rejects_volume_over_managed_mount(
     monkeypatch,
     tmp_path,
@@ -730,6 +803,214 @@ def test_task_create_accepts_timeout_override(monkeypatch, tmp_path, tmp_task_st
 
     rows = tmp_task_store.list()
     assert launched == [(rows[0].id, 1800)]
+
+
+def _protect(monkeypatch, protected: bool = True) -> list[tuple[str, Path, list[Path]]]:
+    """Pretend the workspace has git metadata to protect; returns the watchers started."""
+    started: list[tuple[str, Path, list[Path]]] = []
+
+    def mounts(workspace, targets, existing=(), volumes=(), found=None):
+        if not protected:
+            return []
+        if found is not None:
+            found.append(workspace / ".git")
+        return [(str(workspace / ".git/config"), "/workspace/.git/config", "ro")]
+
+    monkeypatch.setattr(task_cmd, "git_guard_mounts", mounts)
+    monkeypatch.setattr(
+        task_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): started.append(
+            (container_id, workspace, list(known)),
+        ),
+    )
+    return started
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_a_task_disarms_git_redirects_when_it_exits(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    protected: bool,
+) -> None:
+    """Nothing waits for a task, so a watcher takes out the `commondir` it leaves."""
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+    started = _protect(monkeypatch, protected)
+
+    task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    workspace = tmp_path.resolve()
+    expected = [("cid123456789012", workspace, [workspace / ".git"])]
+    assert started == (expected if protected else [])
+
+
+@pytest.mark.parametrize("failure", ["exited at once", "no task record"])
+def test_the_watcher_starts_with_the_container_before_the_launch_can_fail(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    failure: str,
+) -> None:
+    """An init command can plant a `commondir` and exit before the task is recorded."""
+
+    class _Manager(_CapturingDockerManager):
+        def run_agent(self, **kwargs):
+            container = super().run_agent(**kwargs)
+            if failure == "exited at once":
+                type(container).status = "exited"
+            return container
+
+        def stop_container(self, container_id, force=False):
+            pass
+
+    def no_record(**kwargs):
+        raise RuntimeError("disk full")
+
+    if failure == "no task record":
+        monkeypatch.setattr(tmp_task_store, "create", no_record)
+        monkeypatch.setattr(task_cmd, "_task_store", lambda: tmp_task_store)
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    started = _protect(monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert [container_id for container_id, _, _ in started] == ["cid123456789012"]
+
+
+def test_the_watcher_runs_before_the_task_does(monkeypatch, tmp_path, tmp_task_store) -> None:
+    managers: list[_CapturingDockerManager] = []
+
+    class _Manager(_CapturingDockerManager):
+        def __init__(self) -> None:
+            super().__init__()
+            managers.append(self)
+
+    task_started: list[bool] = []
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    _protect(monkeypatch)
+    monkeypatch.setattr(
+        task_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): task_started.append(managers[-1].started),
+    )
+
+    task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert task_started == [False]
+
+
+def test_a_task_without_its_watcher_never_starts(monkeypatch, tmp_path, tmp_task_store) -> None:
+    managers: list[_CapturingDockerManager] = []
+
+    class _Manager(_CapturingDockerManager):
+        def __init__(self) -> None:
+            super().__init__()
+            managers.append(self)
+
+    def no_watcher(container_id, workspace, known=()):
+        raise git_guard.WatcherNotStarted("Resource temporarily unavailable")
+
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    _protect(monkeypatch)
+    monkeypatch.setattr(task_cmd, "start_redirect_watcher", no_watcher)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert exc_info.value.exit_code == 1
+    assert managers[-1].started is False
+    assert tmp_task_store.list() == []
+
+
+class _WatchedContainer:
+    def __init__(self, statuses: list[str], *, gone_on: str = "") -> None:
+        self.statuses = statuses
+        self.status = "running"
+        self.gone_on = gone_on
+        self.waited = 0
+
+    def wait(self) -> dict[str, int]:
+        self.waited += 1
+        if self.gone_on == "wait":
+            raise task_cmd.NotFound("removed")
+        return {"StatusCode": 0}
+
+    def reload(self) -> None:
+        if self.gone_on == "reload":
+            raise task_cmd.NotFound("removed")
+        self.status = self.statuses.pop(0)
+
+
+@pytest.mark.parametrize(
+    ("container", "exited"),
+    [
+        (_WatchedContainer(["exited"]), True),
+        (_WatchedContainer(["dead"]), True),
+        # A wait returns at once for a container that has not started, as in `vp run --acp`.
+        (_WatchedContainer(["created"]), False),
+        (_WatchedContainer(["running"]), False),
+        (_WatchedContainer([], gone_on="wait"), True),
+        (_WatchedContainer([], gone_on="reload"), True),
+    ],
+)
+def test_the_exit_of_a_container_is_established_by_its_state(
+    monkeypatch,
+    container: _WatchedContainer,
+    exited: bool,
+) -> None:
+    class _Manager:
+        def get_container(self, container_id: str):
+            assert container_id == "cid123"
+            return container
+
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    assert task_cmd._container_exited("cid123") is exited
+
+
+def test_a_container_that_is_gone_has_exited_but_a_daemon_that_cannot_say_is_asked_again(
+    monkeypatch,
+) -> None:
+    def lookup(error: DockerClientError):
+        class _Manager:
+            def get_container(self, container_id: str):
+                raise error
+
+        monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+
+    gone = DockerClientError("Container 'cid123' not found")
+    gone.__cause__ = task_cmd.NotFound("No such container")
+    lookup(gone)
+    assert task_cmd._container_exited("cid123") is True
+
+    lookup(DockerClientError("Failed to look up container 'cid123': timed out"))
+    with pytest.raises(DockerClientError):
+        task_cmd._container_exited("cid123")
+
+
+def test_the_disarm_helper_waits_for_the_task_container(monkeypatch, tmp_path) -> None:
+    calls: list[tuple[bool, Path, list[Path]]] = []
+    monkeypatch.setattr(task_cmd, "_container_exited", lambda container_id: container_id == "cid")
+
+    def fake_disarm(wait_for_exit, workspace, known):
+        calls.append((wait_for_exit(), workspace, list(known)))
+        return []
+
+    monkeypatch.setattr(task_cmd, "disarm_after_exit", fake_disarm)
+
+    result = CliRunner().invoke(
+        app,
+        ["task", "_disarm-git", "cid", str(tmp_path), str(tmp_path / ".git")],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [(True, tmp_path, [tmp_path / ".git"])]
 
 
 def test_task_create_timeout_none_disables_watcher(monkeypatch, tmp_path, tmp_task_store) -> None:

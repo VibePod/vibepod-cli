@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json as _json
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection
@@ -30,8 +29,22 @@ from vibepod.core.agents import (
     validate_llm_support,
 )
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
+from vibepod.core.background import start_vp_helper
 from vibepod.core.config import get_config, get_config_root
-from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
+from vibepod.core.docker import (
+    DockerClientError,
+    DockerManager,
+    NotFound,
+    _is_latest_tag,
+    bind_mode,
+)
+from vibepod.core.git_guard import (
+    WatcherNotStarted,
+    disarm_after_exit,
+    git_guard_mounts,
+    refuse_writable_aliases,
+    start_redirect_watcher,
+)
 from vibepod.core.herdr import (
     PANE_LABEL,
     apply_herdr_if_enabled,
@@ -220,22 +233,7 @@ def _parse_task_timeout(value: str) -> int | None:
 
 
 def _start_timeout_watcher(task_id: str, timeout_seconds: int) -> None:
-    subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "vibepod.cli",
-            "task",
-            "_watch-timeout",
-            task_id,
-            str(timeout_seconds),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-    )
+    start_vp_helper("task", "_watch-timeout", task_id, str(timeout_seconds))
 
 
 def _enforce_task_timeout(
@@ -293,6 +291,39 @@ def task_watch_timeout(
 ) -> None:
     """Internal helper launched by `vp task create --timeout`."""
     _enforce_task_timeout(task_id, timeout_seconds)
+
+
+def _container_exited(container_id: str) -> bool:
+    """Wait while the container runs; True once it has exited or is gone.
+
+    False for one that has not started yet, which a wait does not wait for. Raises when the
+    daemon cannot say.
+    """
+    try:
+        container = DockerManager().get_container(container_id)
+    except DockerClientError as exc:
+        if isinstance(exc.__cause__, NotFound):
+            return True
+        raise
+    try:
+        container.wait()
+        container.reload()
+    except NotFound:  # removed once it exited
+        return True
+    return container.status in {"exited", "dead"}
+
+
+@app.command("_disarm-git", hidden=True)
+def task_disarm_git(
+    container_id: Annotated[str, typer.Argument(help="Container to wait for")],
+    workspace: Annotated[Path, typer.Argument(help="Workspace to disarm")],
+    known: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Git directories found at launch"),
+    ] = None,
+) -> None:
+    """Internal helper launched with each protected container, for as long as it runs."""
+    disarm_after_exit(lambda: _container_exited(container_id), workspace, known or [])
 
 
 @app.command(
@@ -821,6 +852,21 @@ def launch_task(
     )
     extra_volumes.extend(herdr_volumes)
     extra_volumes.extend(extra_mounts or [])
+    git_dirs: list[Path] = []
+    try:
+        git_mounts = git_guard_mounts(
+            workspace_path,
+            ["/workspace"],
+            existing=[target for _, target, _ in extra_mounts or []],
+            volumes=custom_volumes,
+            found=git_dirs,
+        )
+        # The clones of `vp board work` come with read-only git mounts of their own.
+        refuse_writable_aliases(extra_mounts or [], custom_volumes)
+        extra_volumes.extend(git_mounts)
+    except (OSError, ValueError) as exc:
+        error(f"Could not protect the workspace's git metadata: {exc}")
+        raise typer.Exit(1) from exc
     # Checked before the proxy is provisioned so a bad target leaves nothing
     # to roll back; the proxy CA target is reserved up front for the same reason.
     check_custom_volume_targets(
@@ -916,6 +962,12 @@ def launch_task(
         if strict:
             launch_labels[STRICT_NETWORK_LABEL] = "true"
             launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
+
+        def _watch(created: Any) -> None:
+            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit,
+            # also when the launch fails from here on. Started before the task is.
+            start_redirect_watcher(created.id, workspace_path, git_dirs)
+
         try:
             container = manager.run_agent(
                 agent=selected,
@@ -936,10 +988,17 @@ def launch_task(
                 entrypoint=entrypoint,
                 userns_mode=agent_userns_mode,
                 extra_labels=launch_labels,
+                before_start=_watch if git_mounts else None,
             )
-        except Exception:
+        except Exception as exc:
             if proxy_policy_id is not None:
                 remove_container_policy(config, proxy_policy_id)
+            if isinstance(exc, WatcherNotStarted):
+                error(
+                    "Could not start the process that disarms git redirects when the task "
+                    f"exits: {exc}. The task was not started.",
+                )
+                raise typer.Exit(1) from exc
             raise
 
         container.reload()

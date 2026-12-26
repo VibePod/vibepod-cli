@@ -31,6 +31,12 @@ from vibepod.core.agents import (
 from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protected_dir
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
+from vibepod.core.git_guard import (
+    WatcherNotStarted,
+    git_guard_mounts,
+    restore_git_redirects,
+    start_redirect_watcher,
+)
 from vibepod.core.herdr import (
     PANE_LABEL as _HERDR_PANE_LABEL,
 )
@@ -1180,6 +1186,18 @@ def run(
         (str(workspace_path), target, bind_mode(workspace_path))
         for target in system_workspace_mounts
     )
+    git_dirs: list[Path] = []
+    try:
+        git_mounts = git_guard_mounts(
+            workspace_path,
+            workspace_targets,
+            volumes=custom_volumes,
+            found=git_dirs,
+        )
+        extra_volumes.extend(git_mounts)
+    except (OSError, ValueError) as exc:
+        error(f"Could not protect the workspace's git metadata: {exc}")
+        raise typer.Exit(1) from exc
 
     herdr_volumes, herdr_env = _apply_herdr_if_enabled(
         selected_agent,
@@ -1295,6 +1313,12 @@ def run(
         launch_labels[_STRICT_NETWORK_LABEL] = "true"
         launch_labels[_STRICT_NETWORK_NAME_LABEL] = agent_network
     auto_remove = bool(config.get("auto_remove", True))
+
+    def _watch(created: Any) -> None:
+        # Taken out at the end of an attached run too, but nothing waits for a detached one, and
+        # a launch can fail or lose its terminal before then. Started before the agent is.
+        start_redirect_watcher(created.id, workspace_path, git_dirs)
+
     try:
         container = manager.run_agent(
             agent=selected_agent,
@@ -1318,13 +1342,20 @@ def run(
             workspace_mount_path=acp_workspace_mount,
             start=not acp,
             tty=not acp,
+            before_start=_watch if git_mounts else None,
         )
-    except Exception:
+    except Exception as exc:
         if proxy_policy_id is not None:
             remove_container_policy(config, proxy_policy_id)
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
+        if isinstance(exc, WatcherNotStarted):
+            error(
+                "Could not start the process that disarms git redirects when the agent exits: "
+                f"{exc}. The agent was not started.",
+            )
+            raise typer.Exit(1) from exc
         raise
 
     container.reload()
@@ -1478,6 +1509,7 @@ def run(
         raise
     finally:
         logger.close_session(exit_reason)
+        restore_git_redirects(workspace_path, git_dirs)
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
