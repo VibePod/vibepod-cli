@@ -290,27 +290,31 @@ def _crosses_link(workspace: Path, path: Path) -> bool:
     return any(workspace in part.parents and part.is_symlink() for part in [path, *path.parents])
 
 
-def _git_dirs(workspace: Path) -> list[Path]:
-    """The git directories in the workspace that git on the host may use.
+def _git_dirs(workspace: Path, found: list[Path]) -> list[Path]:
+    """Add the git directories in the workspace that git on the host may use to *found*.
 
     The workspace's own and its absorbed submodules', and those of submodules that keep theirs
     in their working tree, nested ones included. A submodule reached through a symlink is left
     out: what the link points to is either outside the workspace or the agent's own work.
+
+    Asking git where the submodules are can fail, and the agent can make it fail. *found* then
+    holds every git directory seen until then, each repository's own among them, so that their
+    redirects can still be disarmed.
     """
     dot_git = workspace / ".git"
     if dot_git.is_symlink():
-        return []
+        return found
     if dot_git.is_dir():
         top = dot_git
     elif dot_git.is_file() and (outside := _gitfile_target(dot_git)) is not None:
         top = outside
     else:
-        return []
-    found: list[Path] = []
+        return found
     seen: set[tuple[int, int]] = set()
     pending = [(top, workspace)]
     while pending:
         root, root_tree = pending.pop(0)
+        repositories = []
         for git_dir in _repository_dirs(root):
             # The agent can write git directories whose working tree leads back to one already
             # seen, under another name too.
@@ -324,6 +328,8 @@ def _git_dirs(workspace: Path) -> list[Path]:
             inside = workspace in git_dir.parents
             if inside:
                 found.append(git_dir)
+            repositories.append((git_dir, inside))
+        for git_dir, inside in repositories:
             tree = root_tree if git_dir == root else _working_tree(git_dir)
             if tree is None or not (tree == workspace or workspace in tree.parents):
                 continue
@@ -458,8 +464,12 @@ def git_guard_mounts(
     ]
     if not open_targets:
         return []
-    git_dirs = _git_dirs(workspace)
-    _disarm_redirects(git_dirs)
+    git_dirs: list[Path] = []
+    try:
+        _git_dirs(workspace, git_dirs)
+    finally:
+        # Also when the search fails: the launch stops, but git on the host goes on.
+        _disarm_redirects(git_dirs)
     sources = _sources(workspace, git_dirs)
     root = Path(os.path.normpath(workspace))
     for path, _mode in sources:
@@ -481,11 +491,11 @@ def restore_git_redirects(workspace: Path) -> list[Path]:
     """
     if not git_protected():
         return []
+    git_dirs: list[Path] = []
     try:
-        git_dirs = _git_dirs(workspace)
+        _git_dirs(workspace, git_dirs)
     except (OSError, ValueError) as exc:  # called after a run too, where it must not raise
-        warning(f"Could not look for redirects in {workspace / '.git'}: {exc}")
-        return []
+        warning(f"Could not look for every redirect in {workspace / '.git'}: {exc}")
     return _disarm_redirects(git_dirs)
 
 

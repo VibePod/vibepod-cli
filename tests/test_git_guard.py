@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -554,6 +555,47 @@ def test_a_planted_commondir_is_disarmed(repo: Path, tmp_path: Path, capsys) -> 
     # The console wraps at its width, so a long path can break the line anywhere.
     assert "Renamed it" in " ".join(capsys.readouterr().out.split())
     assert git_guard.restore_git_redirects(repo) == []
+
+
+def _redirect_to_a_copy(repo: Path) -> Path:
+    """Send git to a copy of the metadata that the agent can write, and break the original."""
+    shutil.copytree(repo / ".git", repo / "copy")
+    planted = repo / ".git" / "commondir"
+    planted.write_text("../copy\n")
+    shutil.rmtree(repo / ".git" / "objects")
+    _git(repo, "status")  # git on the host follows it
+    return planted
+
+
+def test_a_redirect_is_disarmed_after_a_run_even_when_git_cannot_list_submodules(
+    repo: Path,
+) -> None:
+    planted = _redirect_to_a_copy(repo)
+
+    assert git_guard.restore_git_redirects(repo) == [planted]
+    assert not planted.exists()
+
+
+def test_a_redirect_is_disarmed_at_launch_even_when_git_cannot_list_submodules(
+    repo: Path,
+) -> None:
+    planted = _redirect_to_a_copy(repo)
+
+    with pytest.raises(ValueError, match="Could not list the submodules"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+    assert not planted.exists()
+
+
+def test_a_redirect_in_a_submodule_git_cannot_read_is_disarmed_too(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a")
+    planted = embedded / "commondir"
+    planted.write_text("../../elsewhere\n")
+    (embedded / "index").write_bytes(b"not an index")
+
+    assert git_guard.restore_git_redirects(repo) == [planted]
 
 
 def test_a_redirect_planted_while_a_container_runs_is_disarmed_when_it_exits(repo: Path) -> None:
