@@ -4,8 +4,9 @@ Git runs programs that a repository's own files name: ``core.fsmonitor``, ``core
 filters and hooks, among others. The workspace is the user's working copy, so an agent that can
 write ``.git/config`` gets the host to run a command as soon as a shell prompt or an editor
 calls ``git status``. The files that decide this are therefore mounted read-only in the
-container. A ``config.worktree`` that git would read but that does not exist yet is created
-empty first, since only an existing file can be mounted.
+container, and so are the files that configuration includes. A ``config.worktree`` or an
+included file that git would read but that does not exist yet is created empty first, since only
+an existing file can be mounted.
 
 Read-only files alone are not enough. The agent could rename ``.git`` and put its own in its
 place, so each git directory, and each directory on the way to it, is also mounted onto itself:
@@ -40,6 +41,8 @@ _LINK_FILES = ("commondir", "gitdir")
 # ``extensions.worktreeConfig`` is set.
 _WORKTREE_CONFIG = "config.worktree"
 _REMOVED_SUFFIX = ".removed-by-vibepod"
+# As deep as git follows includes before it gives up.
+_MAX_INCLUDE_DEPTH = 10
 _CONFIG_SECTION = re.compile(r'\s*\[\s*([A-Za-z0-9.-]+)\s*("(?:[^"\\]|\\.)*")?\s*\](.*)')
 _CONFIG_ENTRY = re.compile(r"\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
 
@@ -106,27 +109,81 @@ def _config_text(raw: str) -> str:
     return value
 
 
-def _config_value(path: Path, section: str, key: str) -> str | None:
-    """The value of *section*.*key* in the git config file at *path*; None when not set.
+def _config_entries(path: Path) -> list[tuple[str, bool, str, str]]:
+    """(section, has a subsection, key, value) of each setting in the git config file at *path*.
 
-    Reads the subset of git's syntax that git itself writes, and does not follow includes:
-    enough for the settings git records in a submodule's own git directory.
+    Section and key in lower case. Reads the subset of git's syntax that people and git write,
+    and does not follow includes.
     """
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return None
-    current = None
-    value = None
+        return []
+    entries = []
+    section, subsection = None, False
     for line in lines:
         header = _CONFIG_SECTION.match(line)
         if header:
-            current = header.group(1).lower() if header.group(2) is None else None
+            section, subsection = header.group(1).lower(), header.group(2) is not None
             line = header.group(3)
         entry = _CONFIG_ENTRY.match(line)
-        if entry and current == section and entry.group(1).lower() == key:
+        if entry and section is not None:
             value = _config_text(entry.group(2) or "")
-    return value
+            entries.append((section, subsection, entry.group(1).lower(), value))
+    return entries
+
+
+def _config_value(path: Path, section: str, key: str) -> str | None:
+    """The value of *section*.*key* in the git config file at *path*; None when not set."""
+    values = [
+        value
+        for name, subsection, entry, value in _config_entries(path)
+        if (name, subsection, entry) == (section, False, key)
+    ]
+    return values[-1] if values else None
+
+
+def _included_paths(config: Path) -> list[str]:
+    """The files that *config* includes with ``include.path`` or ``includeIf.<cond>.path``.
+
+    Conditions are not evaluated: some depend on the branch, which the agent can switch.
+    """
+    return [
+        value
+        for name, subsection, entry, value in _config_entries(config)
+        if entry == "path"
+        and value
+        and (name, subsection) in {("include", False), ("includeif", True)}
+    ]
+
+
+def _real_path(path: Path, workspace: Path) -> Path:
+    """The absolute *path* with its symlinks resolved as the system does; none in *workspace*.
+
+    The agent can replace a symlink in the workspace, and with it where the path leads.
+    """
+    current = Path(path.anchor)
+    parts = list(path.parts[1:])
+    hops = 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        if workspace in candidate.parents:
+            _reject_link(candidate)
+        hops += 1
+        if hops > 40:
+            raise ValueError(f"{path} goes through too many symlinks")
+        link = Path(os.readlink(candidate))
+        if link.is_absolute():
+            current = Path(link.anchor)
+        parts[:0] = link.parts[1:] if link.is_absolute() else link.parts
+    return current
 
 
 def _gitfile_target(dot_git: Path) -> Path | None:
@@ -264,7 +321,12 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
     """What to mount over the workspace, as (host path, mode), for the *git_dirs* in it."""
     dot_git = workspace / ".git"
     _reject_link(dot_git)
-    sources: list[tuple[Path, str]] = []
+    mounts: dict[Path, str] = {}
+
+    def add(path: Path, mode: str) -> None:
+        # Read-only wins: a read-only mount is a mount point too.
+        if mounts.get(path) != "ro":
+            mounts[path] = mode
 
     def pin(directory: Path) -> None:
         """Mount the directory and its parents in the workspace onto themselves.
@@ -272,9 +334,9 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
         A mount point cannot be renamed, so none of them can be replaced.
         """
         for path in reversed([directory, *directory.parents]):
-            if workspace in path.parents and (path, "rw") not in sources:
+            if workspace in path.parents and path not in mounts:
                 _reject_link(path)
-                sources.append((path, "rw"))
+                add(path, "rw")
 
     def protect(path: Path, *, create: bool = False) -> None:
         """Mount the file read-only where it exists, after creating it when *create* is set.
@@ -286,7 +348,25 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
         if create:
             _create_empty(path)
         if path.is_file():
-            sources.append((path, "ro"))
+            add(path, "ro")
+
+    included: set[Path] = set()
+
+    def protect_includes(config: Path, depth: int = 0) -> None:
+        """Protect the files that *config* includes in the workspace, as deep as git follows."""
+        if depth >= _MAX_INCLUDE_DEPTH or config in included:
+            return
+        included.add(config)
+        for value in _included_paths(config):
+            value = os.path.expanduser(value)
+            if value.startswith(("~", "%(prefix)/")):
+                continue  # a home git cannot find either, or git's own installation
+            target = _real_path(config.parent / value, workspace)
+            if workspace in target.parents:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                pin(target.parent)
+                protect(target, create=True)
+            protect_includes(target, depth + 1)
 
     def protect_pointer(git_dir: Path) -> None:
         """Protect the ``.git`` file that leads git from a submodule's working tree to *git_dir*.
@@ -302,12 +382,12 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
                 _reject_link(path)
         if pointer.is_file():
             pin(tree)
-            sources.append((pointer, "ro"))
+            add(pointer, "ro")
 
     if dot_git.is_file():
         # A linked worktree or submodule: the file names the git directory, which lies outside
         # the workspace and is not mounted. The submodules checked out here point into it.
-        sources.append((dot_git, "ro"))
+        add(dot_git, "ro")
         outside = _gitfile_target(dot_git)
         for module in _repository_dirs(outside) if outside is not None else ():
             protect_pointer(module)
@@ -317,10 +397,12 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
         for name in _READ_ONLY_DIRS:
             _reject_link(git_dir / name)
             (git_dir / name).mkdir(exist_ok=True)
-            sources.append((git_dir / name, "ro"))
+            add(git_dir / name, "ro")
         worktree_config = _reads_worktree_config(git_dir)
         protect(git_dir / "config")
         protect(git_dir / _WORKTREE_CONFIG, create=worktree_config)
+        protect_includes(git_dir / "config")
+        protect_includes(git_dir / _WORKTREE_CONFIG)
         # Linked worktrees elsewhere on the host find their configuration through these.
         for entry in _linked_worktrees(git_dir):
             _reject_link(entry)
@@ -330,8 +412,9 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
             for name in _LINK_FILES:
                 protect(entry / name)
             protect(entry / _WORKTREE_CONFIG, create=worktree_config)
+            protect_includes(entry / _WORKTREE_CONFIG)
         protect_pointer(git_dir)
-    return sources
+    return list(mounts.items())
 
 
 def git_guard_mounts(

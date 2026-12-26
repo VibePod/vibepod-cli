@@ -343,6 +343,96 @@ def test_the_submodule_working_tree_is_read_from_its_config(
     assert git_guard._config_value(tmp_path / "config", "core", "worktree") == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "lands"),
+    [
+        ("local-config", ".git/local-config"),  # relative to the including file
+        ("../shared.gitconfig", "shared.gitconfig"),
+        ("{repo}/tools/git/config", "tools/git/config"),
+    ],
+)
+def test_included_config_files_in_the_workspace_are_read_only(
+    repo: Path,
+    value: str,
+    lands: str,
+) -> None:
+    """Git reads them as part of .git/config, fsmonitor and all."""
+    target = repo / lands
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"[core]\n\tabbrev = 12\n")
+    _git(repo, "config", "--add", "include.path", value.format(repo=repo))
+    assert _git(repo, "config", "core.abbrev").strip() == "12"
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes[f"/workspace/{lands}"] == "ro"
+    for pinned in Path(lands).parents[:-1]:
+        assert modes[f"/workspace/{pinned.as_posix()}"] == "rw"
+
+
+def test_a_missing_included_file_is_created_so_the_agent_cannot(repo: Path) -> None:
+    _git(repo, "config", "--add", "include.path", "local/dir/config")
+    # Conditions are not evaluated: the agent can switch branches.
+    _git(repo, "config", "--add", "includeIf.onbranch:elsewhere.path", "../branch.gitconfig")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/.git/local/dir/config"] == "ro"
+    assert modes["/workspace/.git/local"] == modes["/workspace/.git/local/dir"] == "rw"
+    assert modes["/workspace/branch.gitconfig"] == "ro"
+    assert (repo / "branch.gitconfig").read_bytes() == b""
+    _git(repo, "status")
+
+
+def test_includes_are_followed_as_deep_as_git_does(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "config", "--add", "include.path", "first")
+    (repo / ".git" / "first").write_bytes(b"[include]\n\tpath = ../second.gitconfig\n")
+    (repo / "second.gitconfig").write_bytes(b"[core]\n\tabbrev = 12\n")
+    assert _git(repo, "config", "core.abbrev").strip() == "12"
+    module = repo / ".git" / "modules" / "a"
+    module.mkdir(parents=True)
+    (module / "HEAD").write_text("ref: refs/heads/main\n")
+    (module / "config").write_bytes(b'[includeIf "gitdir:/"]\n\tpath = submodule-config\n')
+    # A loop ends, as it does in git.
+    (module / "submodule-config").write_bytes(b"[include]\n\tpath = config\n")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/.git/first"] == modes["/workspace/second.gitconfig"] == "ro"
+    assert modes["/workspace/.git/modules/a/submodule-config"] == "ro"
+
+
+def test_included_files_outside_the_workspace_are_left_alone(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _git(repo, "config", "--add", "include.path", "~/personal.gitconfig")
+    _git(repo, "config", "--add", "include.path", str(tmp_path / "team.gitconfig"))
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert set(modes) == {
+        "/workspace/.git",
+        "/workspace/.git/hooks",
+        "/workspace/.git/info",
+        "/workspace/.git/config",
+    }
+    assert not (tmp_path / "team.gitconfig").exists()
+
+
+def test_a_link_on_the_way_to_an_included_file_is_never_mounted(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (repo / "linked").symlink_to(tmp_path / "elsewhere")
+    _git(repo, "config", "--add", "include.path", "../linked/gitconfig")
+    with pytest.raises(ValueError, match="symlink"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+
+
 def test_a_linked_worktree_as_workspace_keeps_its_pointer(repo: Path) -> None:
     linked = repo.parent / "linked"
     _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")

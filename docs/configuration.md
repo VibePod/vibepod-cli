@@ -482,7 +482,10 @@ an agent could write `.git/config`, a shell prompt or editor that calls
 the agent cannot swap the `.git` directory for its own. Once
 `extensions.worktreeConfig` is set, as `git sparse-checkout` does, git also
 reads `config.worktree` files; these are read-only as well, and VibePod creates
-missing ones empty so that the agent cannot create them. The `.git` file in
+missing ones empty so that the agent cannot create them. The same goes for the
+files this configuration includes (`include.path`, `includeIf`) where they are
+in the workspace, at any depth; every `includeIf` counts, whatever its
+condition, since the agent can switch branches. The `.git` file in
 each submodule's working tree, which tells git where the submodule's metadata
 is, is read-only too, and the directories that lead to it cannot be renamed or
 removed. A submodule that keeps its metadata in a `.git` directory of its own
@@ -498,6 +501,8 @@ fsmonitor and hooks turned off. Commits, branches, stashes, fetches and
   the upstream branch.
 - Tools that install git hooks (husky, pre-commit) fail in the container; run
   them on the host.
+- Files that the git configuration includes from the working tree cannot be
+  changed, not even by `git checkout` or `git pull`.
 - Submodules cannot be moved or removed (`git mv`, `git rm`), and moving a file
   into or out of a directory that leads to a submodule fails with "Invalid
   cross-device link" (`mv` copies instead).
