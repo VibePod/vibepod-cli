@@ -14,10 +14,18 @@ from vibepod.core import git_guard
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX links and paths")
 
 
-def _git(cwd: Path, *args: str) -> None:
+def _git(cwd: Path, *args: str) -> str:
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
-    subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, env=env)
+    command = ["git", *identity, *args]
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=env,
+        text=True,
+    ).stdout
 
 
 @pytest.fixture()
@@ -164,7 +172,9 @@ def test_submodule_pointers_of_a_linked_worktree_are_protected(
     repo: Path,
     tmp_path: Path,
 ) -> None:
-    _add_submodule(repo, _source(tmp_path, "a"), "libs/a")
+    outer = _source(tmp_path, "outer")
+    _add_submodule(outer, _source(tmp_path, "inner"), "vendor/b")
+    _add_submodule(repo, outer, "libs/a")
     linked = tmp_path / "linked"
     _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
     _update_submodules(linked)
@@ -174,7 +184,30 @@ def test_submodule_pointers_of_a_linked_worktree_are_protected(
         "/workspace/libs": "rw",
         "/workspace/libs/a": "rw",
         "/workspace/libs/a/.git": "ro",
+        "/workspace/libs/a/vendor": "rw",
+        "/workspace/libs/a/vendor/b": "rw",
+        "/workspace/libs/a/vendor/b/.git": "ro",
     }
+
+
+def test_submodules_of_linked_worktrees_are_protected_too(repo: Path, tmp_path: Path) -> None:
+    """A linked worktree elsewhere on the host keeps its submodules' git directories here."""
+    outer = _source(tmp_path, "outer")
+    _add_submodule(outer, _source(tmp_path, "inner"), "vendor/b")
+    _add_submodule(repo, outer, "libs/a")
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "other")
+    _update_submodules(linked)
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    for tree in (linked / "libs/a", linked / "libs/a/vendor/b"):
+        # Under .git/worktrees/linked/modules, wherever exactly git keeps it.
+        git_dir = Path(_git(tree, "rev-parse", "--absolute-git-dir").strip()).relative_to(repo)
+        for name in ("config", "hooks", "info"):
+            assert modes[f"/workspace/{git_dir.as_posix()}/{name}"] == "ro"
+        for pinned in (git_dir, *git_dir.parents[:-1]):
+            assert modes[f"/workspace/{pinned.as_posix()}"] == "rw"
 
 
 def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path: Path) -> None:

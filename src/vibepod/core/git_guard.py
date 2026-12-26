@@ -151,23 +151,36 @@ def _linked_worktrees(git_dir: Path) -> list[Path]:
     return sorted(linked.iterdir())
 
 
-def _submodule_dirs(dot_git: Path) -> Iterator[Path]:
-    """The git directories of absorbed submodules, nested ones included."""
-    modules = dot_git / "modules"
+def _submodule_dirs(git_dir: Path) -> Iterator[Path]:
+    """The git directories of the absorbed submodules that *git_dir* holds, not of theirs."""
+    modules = git_dir / "modules"
     if modules.is_symlink() or not modules.is_dir():
         return
     for root, dirs, files in os.walk(modules):
         if "HEAD" in files and "config" in files:
             yield Path(root)
-            # Submodules may nest; nothing else in a git directory holds another one.
-            dirs[:] = [name for name in dirs if name == "modules"]
+            dirs[:] = []
+
+
+def _repository_dirs(git_dir: Path) -> Iterator[Path]:
+    """*git_dir* and the git directories of the submodules below it, nested ones included.
+
+    A linked worktree keeps the git directories of its submodules in its own entry under
+    ``worktrees``, apart from those of the main worktree.
+    """
+    yield git_dir
+    holders = [git_dir]
+    holders += [entry for entry in _linked_worktrees(git_dir) if not entry.is_symlink()]
+    for holder in holders:
+        for module in _submodule_dirs(holder):
+            yield from _repository_dirs(module)
 
 
 def _git_dirs(workspace: Path) -> list[Path]:
     dot_git = workspace / ".git"
     if dot_git.is_symlink() or not dot_git.is_dir():
         return []
-    return [dot_git, *_submodule_dirs(dot_git)]
+    return list(_repository_dirs(dot_git))
 
 
 def _sources(workspace: Path) -> list[tuple[Path, str]]:
@@ -218,7 +231,7 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
         # the workspace and is not mounted. The submodules checked out here point into it.
         sources.append((dot_git, "ro"))
         git_dir = _gitfile_target(dot_git)
-        for module in _submodule_dirs(git_dir) if git_dir is not None else ():
+        for module in _repository_dirs(git_dir) if git_dir is not None else ():
             protect_pointer(module)
         return sources
 
@@ -279,8 +292,13 @@ def restore_git_redirects(workspace: Path) -> list[Path]:
     """
     if not git_protected():
         return []
+    try:
+        git_dirs = _git_dirs(workspace)
+    except OSError as exc:  # called after a run too, where it must not raise
+        warning(f"Could not look for redirects in {workspace / '.git'}: {exc}")
+        return []
     found = []
-    for git_dir in _git_dirs(workspace):
+    for git_dir in git_dirs:
         planted = git_dir / "commondir"
         if not os.path.lexists(planted):
             continue
