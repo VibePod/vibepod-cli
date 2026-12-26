@@ -1217,7 +1217,10 @@ def run(
         if not display:
             warning("--paste-images requires DISPLAY to be set; skipping X11 forwarding")
         else:
-            x11_auth = _prepare_x11_auth(display, _x11_auth_dir(config_dir))
+            try:
+                x11_auth = _prepare_x11_auth(display, _x11_auth_dir(config_dir))
+            except OSError:  # no place for it
+                x11_auth = None
             if x11_auth is None:
                 warning(
                     "Could not prepare an X11 auth cookie (is `xauth` installed?); "

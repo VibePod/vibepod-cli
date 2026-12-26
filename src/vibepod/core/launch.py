@@ -495,7 +495,7 @@ def x11_volumes_and_env(
     volumes: list[tuple[str, str, str]] = [("/tmp/.X11-unix", "/tmp/.X11-unix", "rw")]
     env: dict[str, str] = {"DISPLAY": display}
     if xauth_file is not None:
-        volumes.append((str(xauth_file), X11_CONTAINER_XAUTH_PATH, "ro"))
+        volumes.append((str(xauth_file), X11_CONTAINER_XAUTH_PATH, bind_mode(xauth_file, "ro")))
         env["XAUTHORITY"] = X11_CONTAINER_XAUTH_PATH
     return volumes, env
 

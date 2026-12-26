@@ -487,7 +487,8 @@ Requirements and caveats:
 - X11 only (including XWayland). There is no Wayland-native or macOS clipboard
   forwarding.
 - The cookie is written to a private directory for this run and deleted when
-  `vp` exits, so later sessions of the agent cannot read it.
+  `vp` exits, so later sessions of the agent cannot read it. A stopped container
+  that was kept (`auto_remove: false`) cannot be started again without it.
 - Forwarding the X socket lets the container talk to your X server; only use it
   with agents you trust.
 
