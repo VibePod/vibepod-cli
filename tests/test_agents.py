@@ -188,6 +188,28 @@ def test_warp_spec_matches_container_contract() -> None:
     assert spec.preview is False
 
 
+def test_goose_spec_matches_container_contract() -> None:
+    spec = get_agent_spec("goose")
+    assert spec.id == "goose"
+    assert spec.provider == "aaif"
+    assert spec.image == DEFAULT_IMAGES["goose"]
+    assert spec.config_subdir == "goose"
+    # The bare binary, so the first run opens goose's provider setup.
+    assert spec.command == ["goose"]
+    assert spec.config_mount_path == "/config"
+    # Without the keyring provider API keys land in secrets.yaml on the mount.
+    assert spec.extra_env == {"HOME": "/config", "GOOSE_DISABLE_KEYRING": "1"}
+    # Goose has no auto-approve flag; GOOSE_MODE already defaults to "auto".
+    assert spec.ikwid_args is None
+    assert spec.headless_prefix == ["run", "-t"]
+    assert spec.headless_options_before_prompt is False
+    assert spec.headless_command is None
+    assert spec.acp_command == ["goose", "acp"]
+    assert spec.llm_env_map is None
+    assert spec.llm_model_args is None
+    assert spec.preview is False
+
+
 def test_dsh_spec_matches_container_contract() -> None:
     spec = get_agent_spec("dsh")
     assert spec.id == "dsh"
@@ -359,6 +381,7 @@ def test_agents_without_llm_env_map() -> None:
         "junie",
         "cursor",
         "warp",
+        "goose",
     ):
         spec = get_agent_spec(agent)
         assert spec.llm_env_map is None, f"{agent} should not have llm_env_map"
@@ -386,6 +409,7 @@ def test_acp_commands_match_contract() -> None:
         "cline": ["cline", "--acp"],
         "junie": ["junie", "--acp=true"],
         "cursor": ["cursor-agent", "acp"],
+        "goose": ["goose", "acp"],
     }
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)

@@ -154,6 +154,15 @@ _KNOWN_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "cline": (".cline/data/settings/providers.json",),
     "junie": (".junie/secure_credentials.json",),
     "cursor": (".config/cursor/auth.json",),
+    "goose": (
+        ".config/goose/secrets.yaml",
+        ".config/goose/githubcopilot/info.json",
+        ".config/goose/databricks/oauth/3f2a9c.json",
+        ".config/goose/kimicode/device_id",
+        ".config/goose/roaming_node_key",
+        ".config/goose/gemini_oauth/tokens.json",
+        ".config/goose/tls/server.key",
+    ),
 }
 
 #: Agents that keep no credential file at all: Warp stores its login only in
@@ -245,6 +254,7 @@ _SHARED_SKILLS_AGENTS = {
     "cline",
     "cursor",
     "warp",
+    "goose",
 }
 
 
@@ -817,6 +827,78 @@ def test_cursor_ide_extensions_are_not_reported(tmp_path: Path) -> None:
         ("settings", ".cursor/cli-config.json"),
     ]
     assert plan.unclassified == []
+
+
+def test_goose_import_classifies_config_and_leaves_caches_behind(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    config = home / ".config" / "goose"
+    _write(config / "config.yaml", "GOOSE_PROVIDER: anthropic\nextensions: {}\n")
+    _write(config / "permission.yaml", "{}")
+    _write(config / "prompts" / "system.md", "# System\n")
+    _write(config / "custom_providers" / "local.json", "{}")
+    _write(config / ".goosehints", "Prefer small diffs.\n")
+    _write(config / "memory" / "global.txt", "uses uv\n")
+    _write(config / "recipes" / "release.yaml", "title: release\n")
+    _write(config / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\n---\n")
+    _write(config / "history.txt", "old history\n")
+    _write(config / "mcp-apps-cache" / "app.html", "<html></html>")
+    _write(config / "gateway" / "telegram" / "42" / "notes.md", "work\n")
+    _write(home / ".local" / "share" / "goose" / "sessions" / "sessions.db", "db")
+    _write(home / ".local" / "share" / "goose" / "models" / "whisper.bin", "model")
+    _write(home / ".local" / "state" / "goose" / "history.txt", "history\n")
+    _write(home / ".local" / "state" / "goose" / "logs" / "cli" / "run.log", "log")
+
+    plan = plan_import("goose", home, dest, DEFAULT_CATEGORIES)
+
+    # HOME is the mount, so every file keeps its home-relative path.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("memory", ".config/goose/.goosehints"),
+        ("memory", ".config/goose/memory/global.txt"),
+        ("models", ".config/goose/custom_providers/local.json"),
+        ("settings", ".config/goose/config.yaml"),
+        ("settings", ".config/goose/permission.yaml"),
+        ("settings", ".config/goose/prompts/system.md"),
+        ("skills", ".config/goose/recipes/release.yaml"),
+        ("skills", ".config/goose/skills/deploy/SKILL.md"),
+    ]
+    assert sorted(
+        s.source.relative_to(home).as_posix() for s in plan.skipped if "--with-sessions" in s.reason
+    ) == [
+        ".config/goose/history.txt",
+        ".local/share/goose/sessions/sessions.db",
+        ".local/state/goose/history.txt",
+    ]
+    # Gateway working directories are left for --with-other; caches, models
+    # and logs are neither copied nor reported.
+    assert [p.relative_to(home).as_posix() for p in plan.unclassified] == [
+        ".config/goose/gateway/telegram/42/notes.md",
+    ]
+    assert scan_host(home) == {
+        "goose": [config, home / ".local" / "share" / "goose", home / ".local" / "state" / "goose"],
+    }
+
+
+def test_goose_sessions_and_credentials_are_opt_in(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    config = home / ".config" / "goose"
+    _write(config / "config.yaml", "{}")
+    _write(config / "secrets.yaml", "OPENAI_API_KEY: sk-test\n")
+    _write(config / "githubcopilot" / "info.json", "{}")
+    _write(home / ".local" / "share" / "goose" / "sessions" / "sessions.db", "db")
+
+    plan = plan_import(
+        "goose",
+        home,
+        dest,
+        DEFAULT_CATEGORIES | {"credentials", "sessions"},
+    )
+
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("credentials", ".config/goose/githubcopilot/info.json"),
+        ("credentials", ".config/goose/secrets.yaml"),
+        ("sessions", ".local/share/goose/sessions/sessions.db"),
+        ("settings", ".config/goose/config.yaml"),
+    ]
 
 
 def test_junie_home_relocates_the_junie_directory(tmp_path: Path) -> None:

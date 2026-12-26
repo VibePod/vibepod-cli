@@ -73,8 +73,9 @@ needs `--with-credentials` as well.
 | `junie`    | `~/.junie` (or `$JUNIE_HOME`)                          |
 | `cursor`   | `~/.cursor`, `~/.config/cursor`                        |
 | `warp`     | `~/.config/warp-terminal/cli`, `~/.warp/custom_model_routers` |
+| `goose`    | `~/.config/goose`, `~/.local/share/goose`, `~/.local/state/goose` |
 
-Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor and Warp also read skills from the
+Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor, Warp and Goose also read skills from the
 shared `~/.agents/skills` directory, so their import copies it too (category
 `skills`). Freebuff reads that directory as well, but outside its persisted
 config mount, so it is not imported for Freebuff.
@@ -92,6 +93,15 @@ IDE, so `vp import cursor` copies only the CLI's own files and never the IDE's
 Warp terminal app, so `vp import warp` copies only the Agent CLI's `cli`
 subdirectory and the custom model routers. On macOS the Agent CLI keeps its
 settings in `~/.warp_cli` instead, which is not imported.
+
+Goose uses these XDG directories on macOS as well. Of `~/.local/share/goose`
+only the sessions database is listed and of `~/.local/state/goose` only the
+input history, both in the `sessions` category: the rest is downloaded models,
+caches and logs. The MCP apps cache in `~/.config/goose/mcp-apps-cache` is
+never imported, and the gateway working directories in
+`~/.config/goose/gateway` need `--with-other`. A setup that `GOOSE_PATH_ROOT`
+or an `XDG_*` variable moves elsewhere is not followed, and plugins and agent
+definitions in `~/.agents/plugins` and `~/.agents/agents` are not imported.
 
 ## Profiles
 
@@ -161,7 +171,12 @@ files under `~/.config/jcode`), Freebuff
 the Keychain instead; log in inside the pod when nothing is copied. The Warp
 Agent CLI keeps its login only in the system keychain (Secret Service on Linux,
 Keychain on macOS) on every platform, so there is never a credential file to
-copy: log in inside the pod.
+copy: log in inside the pod. Goose keeps provider API keys in the system keychain
+too unless `GOOSE_DISABLE_KEYRING` is set; only then does it write
+`~/.config/goose/secrets.yaml`, which `--with-credentials` copies. Otherwise
+enter the keys again with `vp run goose -- configure`. Its provider sign-ins
+under `~/.config/goose` (GitHub Copilot, Databricks, Kimi and the token caches)
+are credentials as well.
 
 ## Model providers
 

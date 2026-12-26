@@ -311,6 +311,61 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # Goose keeps its configuration in ~/.config/goose, its sessions database
+    # in ~/.local/share/goose and logs plus input history in
+    # ~/.local/state/goose, on macOS as well. Provider API keys sit in the OS
+    # keyring unless the keyring is disabled; only then is secrets.yaml written.
+    # Provider sign-ins that are not named like a token are listed explicitly.
+    "goose": (
+        ImportEntry(
+            ".config/goose/config.yaml",
+            ".config/goose/config.yaml",
+            "settings",
+            note="Also holds the extensions (MCP servers).",
+        ),
+        ImportEntry(".config/goose/custom_providers", ".config/goose/custom_providers", "models"),
+        ImportEntry(".config/goose/.goosehints", ".config/goose/.goosehints", "memory"),
+        ImportEntry(".config/goose/AGENTS.md", ".config/goose/AGENTS.md", "memory"),
+        ImportEntry(".config/goose/memory", ".config/goose/memory", "memory"),
+        ImportEntry(".config/goose/skills", ".config/goose/skills", "skills"),
+        ImportEntry(".config/goose/recipes", ".config/goose/recipes", "skills"),
+        ImportEntry(".config/goose/agents", ".config/goose/agents", "skills"),
+        SHARED_SKILLS,
+        ImportEntry(".local/share/goose/sessions", ".local/share/goose/sessions", "sessions"),
+        ImportEntry(".local/state/goose/history.txt", ".local/state/goose/history.txt", "sessions"),
+        # Older releases kept the input history in the config directory.
+        ImportEntry(".config/goose/history.txt", ".config/goose/history.txt", "sessions"),
+        ImportEntry(
+            ".config/goose/secrets.yaml",
+            ".config/goose/secrets.yaml",
+            "credentials",
+            note=(
+                "Provider API keys, written only when the keyring is disabled "
+                "(GOOSE_DISABLE_KEYRING). Keys in the OS keyring are not copied; "
+                "enter them again with `goose configure` inside the pod."
+            ),
+        ),
+        ImportEntry(".config/goose/githubcopilot", ".config/goose/githubcopilot", "credentials"),
+        ImportEntry(
+            ".config/goose/databricks/oauth",
+            ".config/goose/databricks/oauth",
+            "credentials",
+        ),
+        ImportEntry(".config/goose/kimicode", ".config/goose/kimicode", "credentials"),
+        ImportEntry(
+            ".config/goose/roaming_node_key",
+            ".config/goose/roaming_node_key",
+            "credentials",
+        ),
+        # Gateway chats keep per-user working directories here, which are not
+        # config; the MCP apps cache is rebuilt by goose.
+        ImportEntry(
+            ".config/goose",
+            ".config/goose",
+            "settings",
+            exclude=("gateway/*", "mcp-apps-cache/*"),
+        ),
+    ),
 }
 
 
@@ -365,6 +420,14 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
     "warp": (
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
+    ),
+    # Of the data and state directories only the listed sessions and history
+    # are taken: the rest is downloaded models, caches, logs and per-install
+    # identifiers.
+    "goose": (
+        AgentRoot(".config/goose", ".config/goose", exclude=("mcp-apps-cache", "mcp-apps-cache/*")),
+        AgentRoot(".local/share/goose", ".local/share/goose", exclude=("*",)),
+        AgentRoot(".local/state/goose", ".local/state/goose", exclude=("*",)),
     ),
 }
 

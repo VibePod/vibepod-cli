@@ -448,6 +448,41 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         # It takes no prompt argument, has no print mode and ships no Agent
         # Client Protocol server.
     ),
+    "goose": AgentSpec(
+        "goose",
+        "aaif",
+        DEFAULT_IMAGES["goose"],
+        "goose",
+        # The bare binary rather than `goose session`: on the first run, with
+        # no config file yet, it opens the provider setup (`goose configure`),
+        # which `goose session` refuses with "No provider configured".
+        # Passthrough args name a subcommand, e.g. `-- session --resume`.
+        ["goose"],
+        "/config",
+        # Goose derives all user state from HOME: ~/.config/goose (config.yaml
+        # with provider, model and extensions, secrets.yaml, permissions,
+        # recipes, provider sign-ins), ~/.local/share/goose (the sessions
+        # database) and ~/.local/state/goose (logs, input history).
+        # GOOSE_DISABLE_KEYRING: a container has no OS keyring, so provider API
+        # keys go to ~/.config/goose/secrets.yaml (mode 0600) on this mount
+        # instead. Set here as well as in the image so an image override keeps
+        # them persisted.
+        # No llm_env_map: pointing goose at a custom endpoint takes
+        # GOOSE_PROVIDER as well as OPENAI_BASE_URL and OPENAI_API_KEY, which
+        # is not verified yet. HTTP(S)_PROXY and SSL_CERT_FILE are honoured
+        # natively (reqwest with rustls, which trusts SSL_CERT_FILE in place
+        # of the system store when it is set).
+        {"HOME": "/config", "GOOSE_DISABLE_KEYRING": "1"},
+        # No ikwid_args: goose has no auto-approve flag. Its GOOSE_MODE already
+        # defaults to "auto", which runs tools without asking; `approve` or
+        # `smart_approve` (agent env or `goose configure`) asks first.
+        # `goose run -t <prompt>` is the one-shot mode: -t takes the prompt as
+        # its value and passthrough args follow it. Its parser rejects a value
+        # starting with "-", so such a prompt fails rather than running.
+        headless_prefix=["run", "-t"],
+        # Built-in Agent Client Protocol server over stdio.
+        acp_command=["goose", "acp"],
+    ),
 }
 
 _SHORTCUT_BY_AGENT = {agent: shortcut for shortcut, agent in AGENT_SHORTCUTS.items()}
