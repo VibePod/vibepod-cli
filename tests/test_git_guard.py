@@ -20,8 +20,14 @@ from vibepod.core import git_guard
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX links and paths")
 
 
+def _clean_env(**overrides: str) -> dict[str, str]:
+    """The environment without git settings inherited from a caller such as a hook."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **overrides}
+
+
 def _git(cwd: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    env = _clean_env()
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
     command = ["git", *identity, *args]
     return subprocess.run(
@@ -293,7 +299,7 @@ def test_a_commondir_planted_in_an_embedded_git_dir_is_disarmed(repo: Path, tmp_
 def _gitlink(repo: Path, git_dir: Path, tree: Path, path: str) -> None:
     """Record a submodule at *path* in the index of *git_dir*, as the agent can."""
     head = _git(repo, "rev-parse", "HEAD").strip()
-    env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(tree)}
+    env = _clean_env(GIT_DIR=str(git_dir), GIT_WORK_TREE=str(tree))
     subprocess.run(
         ["git", "update-index", "--add", "--cacheinfo", f"160000,{head},{path}"],
         cwd=tree,
