@@ -225,6 +225,7 @@ board:
   url: "" # Board URL, such as http://localhost:3000
   token: "" # Project-scoped board API token; never passed to agents
   push: true # Push branches when the board asks; false is --no-push
+  push_ci_changes: false # Also push commits that change CI config (global config only); true is --push-ci-changes
   require_fetch: false # Block a task whose remote cannot be fetched; true is --require-fetch
 
 logging:

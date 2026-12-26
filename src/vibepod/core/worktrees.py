@@ -784,6 +784,79 @@ def push_remote(repo: Path, remote_url: str | None) -> str:
     return "origin"
 
 
+# Files that tell a CI service what to run, often with the repository's secrets: pushing a
+# commit that changes them runs the changed version. Directories end in a slash.
+CI_CONFIG = (
+    ".buildkite/",
+    ".circleci/",
+    ".forgejo/workflows/",
+    ".gitea/workflows/",
+    ".github/actions/",
+    ".github/workflows/",
+    ".gitlab/",
+    ".semaphore/",
+    ".teamcity/",
+    ".woodpecker/",
+    ".appveyor.yml",
+    ".drone.yml",
+    ".gitlab-ci.yml",
+    ".travis.yml",
+    ".woodpecker.yaml",
+    ".woodpecker.yml",
+    "Jenkinsfile",
+    "appveyor.yml",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+)
+
+
+def _is_ci_config(path: str) -> bool:
+    # A link or submodule in place of `.github` or `.github/workflows` is listed as that path
+    # itself, without the files below it.
+    return any(
+        path == ci or (ci.endswith("/") and (path.startswith(ci) or ci.startswith(f"{path}/")))
+        for ci in CI_CONFIG
+    )
+
+
+def ci_changes(repo: Path, commit: str, remote_url: str | None = None) -> list[str]:
+    """The CI configuration files `commit` changes compared to where it left the remote's
+    default branch, as last fetched. Where that branch is unknown or shares no history with
+    the commit, every CI file the commit holds counts as changed."""
+
+    def listed(*args: str) -> subprocess.CompletedProcess[bytes]:
+        # In bytes: git takes any name, and one that is not UTF-8 must not stop the worker.
+        return subprocess.run(
+            ["git", *SAFE_CONFIG, *args],
+            cwd=repo,
+            env=git_env(),
+            capture_output=True,
+            check=False,
+        )
+
+    default = remote_default_branch(repo, push_remote(repo, remote_url))
+    result = None
+    if default is not None:
+        result = listed(
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            # A submodule can take the place of a CI directory, whatever `diff.ignoreSubmodules`
+            # or `.gitmodules` say about showing it.
+            "--ignore-submodules=none",
+            "-z",
+            f"refs/remotes/{default}...{commit}",
+        )
+    if result is None or result.returncode != 0:
+        result = listed("ls-tree", "-r", "--name-only", "-z", "--full-tree", commit)
+    if result.returncode != 0:
+        reason = result.stderr.decode("utf-8", "replace").strip()
+        raise GitError(f"Could not list the files of {commit[:12]}: {reason}")
+    paths = (name.decode("utf-8", "replace") for name in result.stdout.split(b"\0"))
+    return [path for path in paths if _is_ci_config(path)]
+
+
 def push_env(hidden: tuple[str, ...] = (), ssh_configured: bool = False) -> dict[str, str]:
     """The environment for a push: no variable that points git elsewhere or would make it
     prompt, no board setting, and no value in `hidden`, such as the board token. Terminal

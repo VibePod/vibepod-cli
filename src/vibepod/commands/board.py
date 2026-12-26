@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 import docker.errors
 import typer
+from rich.markup import escape
 from rich.prompt import Confirm
 
 from vibepod.commands import task as task_cmd
@@ -31,7 +32,7 @@ from vibepod.core.board_worker import (
     WorkOptions,
     validate_branch_template,
 )
-from vibepod.core.config import get_config, get_config_root
+from vibepod.core.config import _load_yaml, get_config, get_config_root, get_global_config_path
 from vibepod.core.docker import DockerClientError
 from vibepod.core.profiles import resolve_profile
 from vibepod.core.tasks import TASK_STATUS_CANCELLED, TERMINAL_TASK_STATUSES
@@ -205,7 +206,10 @@ def _duration(value: str, option: str) -> int | None:
 
 
 def _say(level: str, message: str) -> None:
-    {"success": success, "warning": warning, "error": error}.get(level, info)(message)
+    # Messages quote titles from the board and file names that agents chose. Neither is markup,
+    # and a control character in one is not for the terminal to act on.
+    text = "".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in message)
+    {"success": success, "warning": warning, "error": error}.get(level, info)(escape(text))
 
 
 def _ensure_allowed(repo: Path) -> None:
@@ -354,6 +358,14 @@ def board_work(
             "--no-push",
             help="Do not push branches for the board: neither an approved one nor on request "
             "(also board.push: false)",
+        ),
+    ] = False,
+    push_ci_changes: Annotated[
+        bool,
+        typer.Option(
+            "--push-ci-changes",
+            help="Also push commits that change CI configuration, such as .github/workflows, "
+            "instead of leaving them to a person (also board.push_ci_changes: true)",
         ),
     ] = False,
     require_fetch: Annotated[
@@ -527,6 +539,9 @@ def board_work(
         max_attempts=max_attempts,
         usage_limit_wait_seconds=usage_wait,
         push=not no_push and _push_enabled(config),
+        # Not from the project config, which an agent's merged work may have changed.
+        push_ci_changes=push_ci_changes
+        or _board_flag(_load_yaml(get_global_config_path()), "push_ci_changes", False),
         require_fetch=require_fetch or _board_flag(config, "require_fetch", False),
     )
     runner = DockerAgentRunner(

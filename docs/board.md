@@ -110,6 +110,7 @@ vp board work VP --agent codex --repo ~/src/app --poll 2m
 | `--branch-template` | The branch name, from `{issue}` (GitHub issue number), `{number}` (task number), `{key}` (`vp-12`) and `{project}` (`vp`). Defaults to `issue-{issue}`; a task without a GitHub issue gets `{key}`, such as `vp-12`. |
 | `--existing continue\|refuse` | When the task's branch exists, such as from an earlier attempt: continue on it (default) or refuse, which blocks the task. |
 | `--keep-worktree` | Keep the task's clone after the hand-over or review; by default it is removed, and the branch stays in the repository. |
+| `--push-ci-changes` | Also push commits that change CI configuration, instead of leaving them to a person (see [Pushing to GitHub](#pushing-to-github)). `board.push_ci_changes: true` in the global config does the same. |
 | `--require-fetch` | Block a task whose remote cannot be fetched, instead of working from the repository as it is (see [Fetching before a run](#fetching-before-a-run)). `board.require_fetch: true` in the config does the same. |
 | `--no-push` | Never push a branch for the board: neither an approved one nor on request (see [Pushing to GitHub](#pushing-to-github)). `board.push: false` in the config does the same. |
 | `--profile`, `--provider`, `--ikwid`, `-e/--env`, `--network`, `--no-overlay` | Passed to every agent run, as for `vp task create`. |
@@ -322,6 +323,16 @@ Review ──approve──▶ PR ready ──push──▶ on GitHub ──▶ O
   request at a time, also while an agent runs, and check on the agent between
   two pushes; their heartbeats go on while they push, and a request another
   worker claimed first is left to it.
+
+**Commits that change CI configuration are held.** CI runs the workflow files of
+the pushed commit, often with the repository's secrets, and up to here only
+agents have looked at them. When a commit changes `.github/workflows/`,
+`.github/actions/`, `.gitlab-ci.yml`, `.circleci/`, a `Jenkinsfile` or the like
+compared to the remote's default branch, the worker reports the push as failed
+and names the files; review them and push the branch yourself.
+`--push-ci-changes` turns this off. It covers the CI configuration only:
+scripts that your workflows call run with the same secrets, so keep secrets
+away from workflows that run on every push.
 
 A push goes from the repository itself, not from a task's clone:
 `git push <remote> <commit>:refs/heads/<branch>`, to the remote whose URL is

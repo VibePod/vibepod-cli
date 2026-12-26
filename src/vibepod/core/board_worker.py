@@ -244,6 +244,8 @@ class WorkOptions:
     usage_limit_wait_seconds: int = DEFAULT_USAGE_LIMIT_WAIT
     # Push branches when the board asks: after an approval, and for its push requests.
     push: bool = True
+    # Push commits that change CI configuration too, without a person looking first.
+    push_ci_changes: bool = False
     # Block a task whose remote cannot be fetched, instead of working from the repository
     # as it is.
     require_fetch: bool = False
@@ -2351,13 +2353,21 @@ class BoardWorker:
             self.say("info", f"Pushing {branch} of {key} to GitHub")
             previous = (self.status, self.status_reason, self.step)
             self._set(self.status, f"Pushing {branch} of {key}", self.step)
+            head = str(request.get("headSha") or "") or worktrees.branch_commit(repo, branch)
+            remote_url = str(request.get("repositoryRemoteUrl") or "") or None
             try:
+                if head is None:
+                    # Gone since the repository was found; one that comes back is not pushed
+                    # without being checked.
+                    raise worktrees.PushError(f"missing commit: there is no branch {branch}")
+                self._check_ci_changes(repo, head, remote_url)
                 with self._keepalive():
                     pushed = worktrees.push_branch(
                         repo,
                         branch,
-                        str(request.get("headSha") or "") or None,
-                        str(request.get("repositoryRemoteUrl") or "") or None,
+                        # The commit that was checked, even if the branch moves meanwhile.
+                        head,
+                        remote_url,
                         hidden=self._hidden_values(),
                     )
             except worktrees.GitError as exc:
@@ -2381,6 +2391,20 @@ class BoardWorker:
         else:
             self.summary.push_failed.append(branch)
             self.say("warning", f"Could not push {branch} of {key}: {error}")
+
+    def _check_ci_changes(self, repo: Path, commit: str, remote_url: str | None) -> None:
+        """Refuses to push a commit that changes CI configuration: CI runs the pushed version,
+        with the repository's secrets, and only agents have looked at it so far."""
+        if self.options.push_ci_changes:
+            return
+        changed = worktrees.ci_changes(repo, commit, remote_url)
+        if changed:
+            more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+            raise worktrees.PushError(
+                f"held for a person: the commit changes CI configuration "
+                f"({', '.join(changed[:3])}{more}), which CI would run with the repository's "
+                "secrets. Review it and push it by hand",
+            )
 
     def _push_repository(self, request: dict[str, Any]) -> tuple[Path | None, str | None]:
         """The repository to push the request's branch from, found and allowed as a task's
