@@ -49,11 +49,12 @@ through a file instead:
 3. The attached `vp run` on the host tails the file (every 250 ms) and
    forwards each new line to the herdr socket as `pane.report_agent`, in
    order. When the run ends it forwards what is left, for at most 5 seconds,
-   and removes the directory. Nothing is forwarded after that, when `vp run`
-   releases the agent in herdr. A report the relay was already sending then
-   is followed by a second release, and `vp` waits up to 6 seconds on exit
-   for it. That second release is best effort: if the relay is held up past
-   both waits, herdr can keep showing the agent's last state for that pane.
+   and removes the directory. No new report starts after that, when `vp run`
+   releases the agent in herdr. A report the relay was already sending can
+   still reach herdr then; it is followed by a second release, and `vp`
+   waits up to 6 seconds on exit for it. That second release is best effort:
+   if the relay is held up past both waits, herdr can keep showing the
+   agent's last state for that pane.
 
 The container is not trusted to send arbitrary socket requests. A line is
 forwarded only when it is a JSON object of at most 4 KB with the string
