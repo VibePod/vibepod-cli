@@ -99,6 +99,9 @@ from vibepod.core.launch import (
     init_entrypoint as _init_entrypoint,
 )
 from vibepod.core.launch import (
+    is_claude_token as _is_claude_token,
+)
+from vibepod.core.launch import (
     materialize_launch_policy as _materialize_launch_policy,
 )
 from vibepod.core.launch import (
@@ -133,6 +136,9 @@ from vibepod.core.launch import (
 )
 from vibepod.core.launch import (
     write_claude_stored_token as _write_claude_stored_token,
+)
+from vibepod.core.launch import (
+    x11_auth_dir as _x11_auth_dir,
 )
 from vibepod.core.launch import (
     x11_volumes_and_env as _x11_volumes_and_env,
@@ -1211,7 +1217,10 @@ def run(
         if not display:
             warning("--paste-images requires DISPLAY to be set; skipping X11 forwarding")
         else:
-            x11_auth = _prepare_x11_auth(display, config_dir)
+            try:
+                x11_auth = _prepare_x11_auth(display, _x11_auth_dir(config_dir))
+            except OSError:  # no place for it
+                x11_auth = None
             if x11_auth is None:
                 warning(
                     "Could not prepare an X11 auth cookie (is `xauth` installed?); "
@@ -1548,6 +1557,9 @@ def _capture_claude_setup_token(config_dir: Path) -> None:
     if not token:
         warning("No token entered; nothing saved.")
         return
+    if not _is_claude_token(token):
+        error("That is not a token from `claude setup-token` (sk-ant-oat…); nothing saved.")
+        raise typer.Exit(1)
     try:
         path = _write_claude_stored_token(config_dir, token)
     except OSError as exc:
