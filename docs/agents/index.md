@@ -25,6 +25,7 @@ VibePod manages each agent as a Docker or Podman container. Credentials and conf
 | `junie` | JetBrains | `vp ju` | `vibepod/junie:latest` |
 | `cursor` | Anysphere | `vp cu` | `vibepod/cursor:latest` |
 | `warp` | Warp | `vp w` | `vibepod/warp:latest` |
+| `amp` | Sourcegraph | `vp am` | `vibepod/amp:latest` |
 
 Alias note: `vp run devstral` resolves to `vp run vibe`, `vp run qwen-cli`
 resolves to `vp run qwen`, and `vp run deepseek` / `vp run deepseek-harness`
@@ -320,7 +321,7 @@ agents:
 
 ## Image customization workflows
 
-VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
+VibePod has a fixed set of supported agent IDs (`claude`, `gemini`, `opencode`, `vibe`, `auggie`, `copilot`, `codex`, `pi`, `agy`, `tau`, `jcode`, `freebuff`, `qwen`, `dsh`, `hermes`, `cline`, `junie`, `cursor`, `warp`, `amp`). The CLI also supports the aliases `devstral` (→ `vibe`), `qwen-cli` (→ `qwen`), and `deepseek` / `deepseek-harness` (→ `dsh`). Image customization means changing the image used for one of those IDs.
 
 ### 1. Extend an existing image for an agent
 
@@ -456,6 +457,7 @@ Use `--ikwid` to enable each agent's built-in auto-approval / permission-skip mo
 | `junie` | `--brave` |
 | `cursor` | `--force` |
 | `warp` | `--auto-approve` |
+| `amp` | `--dangerously-allow-all` |
 
 Example:
 
@@ -584,6 +586,7 @@ Task mode applies a finite timeout by default: **2 hours**. Override it per task
 | `cline` | `cline --act "<prompt>"` |
 | `junie` | `junie --task "<prompt>"` |
 | `cursor` | `cursor-agent --trust -p "<prompt>"` |
+| `amp` | `amp -x "<prompt>"` |
 
 Other agents error with a clear message; support can be added by setting `headless_prefix` (or `headless_command` for agents whose one-shot invocation differs from their interactive command) on their `AgentSpec`.
 
@@ -673,7 +676,7 @@ claude --resume 39bf1a93-ea1f-4b0a-a894-0a662e5a1d4e
 ```
 
 When VibePod recognizes such a hint in the session output (supported for
-Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, and Warp), it
+Claude, Codex, Pi, Copilot, Jcode, Freebuff, Hermes, Cline, Junie, Cursor, Warp, and Amp), it
 prints the equivalent VibePod command after the agent exits:
 
 ```text
@@ -1634,6 +1637,117 @@ automatically.
 VibePod sets `WARP_TUI_DISABLE_AUTOUPDATE=1`. The background self-update would
 otherwise stage each new ~250 MB build into the config mount while the image
 keeps running its own pinned copy.
+
+### Amp (Sourcegraph)
+
+```bash
+vp run amp   # or: vp am
+```
+
+The default image is `vibepod/amp:latest`, built from
+[`docker/amp`](https://github.com/VibePod/vibepod-agents/tree/main/docker/amp)
+in vibepod-agents. To try a local build of that image, tag it `:local`, which
+VibePod does not pull automatically:
+
+```bash
+docker build -t vibepod/amp:local docker/amp
+VP_IMAGE_AMP=vibepod/amp:local vp run amp
+```
+
+[Amp](https://ampcode.com) is Sourcegraph's coding agent. Its CLI is closed
+source and ships on npm as `@ampcode/cli` (formerly `@sourcegraph/amp`), a thin
+wrapper around a self-contained native binary; the image pins one release and
+tracks new ones from npm. Models are served through your Amp account (agent
+modes via `--mode`, or `--model provider/name`), so VibePod's global `llm`
+settings and `--provider` do not apply to it.
+
+`vp run amp` starts `amp`, and arguments after `--` are passed to it. State is
+persisted under `~/.config/vibepod/agents/amp/`, mounted at `/config` inside
+the container (`HOME=/config`):
+
+| Path in container | Contents |
+|---|---|
+| `/config/.config/amp/settings.json` | Settings (`amp.*` keys, including MCP servers and permission rules) |
+| `/config/.config/amp/skills/`, `/config/.config/amp/plugins/`, `/config/.config/amp/AGENTS.md` | Personal skills, plugins and global guidance |
+| `/config/.local/share/amp/secrets.json` | The login and saved API keys |
+| `/config/.local/share/amp/history.jsonl` | Prompt history |
+| `/config/.cache/amp/` | Logs (`logs/cli.log`) |
+
+Threads themselves are stored on the Amp server (`ampcode.com/threads/T-…`),
+not in the mount.
+
+**Authentication.** The most reliable login inside a container is an access
+token from your Amp settings (it starts with `sgamp_`). Amp documents it for
+non-interactive runs, so it suits task mode, and it takes precedence over a
+saved login:
+
+```yaml
+agents:
+  amp:
+    env:
+      AMP_API_KEY: sgamp_...
+```
+
+Or per run: `vp run amp -e AMP_API_KEY=sgamp_...`, and per task:
+`vp task create -e AMP_API_KEY=sgamp_... amp "<prompt>"`. Without a token, Amp
+offers to log in when it starts (or run `vp run amp -- login`) and prints a
+browser login URL. Whether that login completes from the host browser, or
+falls back to a device code when the container cannot open a browser, still
+needs verification against the published image. A completed login is saved in
+`secrets.json` on the config mount.
+
+**Proxy and TLS.** Amp documents `HTTP_PROXY`/`HTTPS_PROXY` and
+`NODE_EXTRA_CA_CERTS` for proxies and custom certificates. When the proxy is
+enabled, VibePod supplies them, with `NODE_EXTRA_CA_CERTS` pointing at the
+mounted mitmproxy CA, and the image also appends that CA to the system bundle
+for git and curl. Whether all of Amp's connections, including its live
+connection to the thread on the Amp server, accept the proxy still needs
+verification against the published image.
+
+**Non-interactive mode.** Task mode runs `amp -x "<prompt>"`. Execute mode
+sends the prompt, prints only the agent's last message, and exits with status
+1 when the run fails, which includes a tool call that needs an approval, so
+most tasks need `--ikwid`. Arguments after `--` follow the prompt, for example
+`-- --stream-json` for Claude Code-compatible JSON output:
+
+```bash
+vp task create amp "Summarize the README"
+vp task create amp "fix the failing test" --ikwid -- --stream-json
+```
+
+The prompt is the value of `-x`, so a prompt that starts with `-` is read as an
+option and the task fails; start it with another character.
+
+**IKWID mode.** `--ikwid` adds `--dangerously-allow-all`, which runs every tool
+call without asking, like the `amp.dangerouslyAllowAll` setting. Amp does not
+list the flag in `amp --help`; its own approval errors and the ACP adapter use
+it:
+
+```bash
+vp run amp --ikwid
+```
+
+**Resume.** Any thread can be continued from any run with the same account.
+When a session ends, Amp prints `amp threads continue <thread id>`, and VibePod
+prints the matching `vp run amp -- threads continue <thread id>`.
+`vp run amp -- threads continue` shows a picker. `--last` continues the last
+thread in the current checkout; every project is `/workspace` inside the
+container, so check which thread it picked.
+
+**Editor integration.** Amp has no ACP server of its own;
+`vp run amp --acp` runs the community adapter
+[amp-acp](https://github.com/tao12345666333/amp-acp) from the ACP registry with
+npx and points it at the image's `amp` (`AMP_CLI_PATH`). Log in with
+`vp run amp` first, or set `AMP_API_KEY`; see the [ACP docs](../acp.md).
+
+**Skills.** Amp scans `~/.agents/skills/` (as well as `~/.config/amp/skills/`
+and `~/.claude/skills/`), so skills installed via `vp skills` are mounted at
+`/config/.agents/skills/<id>` and picked up automatically.
+
+VibePod sets `AMP_SKIP_UPDATE_CHECK=1`, so the CLI never checks for or installs
+updates over the image's pinned release (Amp's default `amp.updates.mode` is
+`auto`). The image ships `ripgrep`, which Amp uses instead of downloading its
+own copy into the cache.
 
 ## Hermes Agent (`hermes`) — developer preview
 
