@@ -11,7 +11,9 @@ Read-only files alone are not enough. The agent could rename ``.git`` and put it
 place, so each git directory, and each directory on the way to it, is also mounted onto itself:
 a mount point cannot be renamed or removed. A submodule's working tree has a ``.git`` file that
 tells git where its git directory is; it is mounted read-only, and the directories on the way to
-it onto themselves, for the same reason. And the agent can still add files to a git directory,
+it onto themselves, for the same reason. A submodule that keeps its git directory in its working
+tree gets the same protection as the workspace's own; the index says where submodules are, as it
+does for git on the host. And the agent can still add files to a git directory,
 which it must for commits. One of those, ``commondir``, sends git to another configuration, so it
 is taken out again after the run and before the next.
 """
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -176,15 +179,89 @@ def _repository_dirs(git_dir: Path) -> Iterator[Path]:
             yield from _repository_dirs(module)
 
 
-def _git_dirs(workspace: Path) -> list[Path]:
-    dot_git = workspace / ".git"
-    if dot_git.is_symlink() or not dot_git.is_dir():
+def _gitlinks(git_dir: Path, tree: Path, *, own_common_dir: bool) -> list[Path]:
+    """The submodules that the index of the repository at *git_dir* places in *tree*.
+
+    ``git status`` on the host looks into each of them. Asked of git with the repository's
+    fsmonitor off, which is the one setting that has ``git ls-files`` run a program, and without
+    hooks. With *own_common_dir* a ``commondir`` file, which only the agent would have put there,
+    is ignored. Empty when git is not installed, as then nothing on the host runs it either.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_DIR=str(git_dir), GIT_WORK_TREE=str(tree), GIT_OPTIONAL_LOCKS="0")
+    if own_common_dir:
+        env["GIT_COMMON_DIR"] = str(git_dir)
+    command = ["git", "-c", "core.fsmonitor=", "-c", f"core.hooksPath={os.devnull}"]
+    try:
+        result = subprocess.run(
+            [*command, "ls-files", "--stage", "-z"],
+            cwd=tree,
+            env=env,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except FileNotFoundError:
         return []
-    return list(_repository_dirs(dot_git))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Could not list the submodules in {tree}: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"Could not list the submodules in {tree}: {detail}")
+    links = set()
+    for record in result.stdout.split(b"\0"):
+        meta, _, name = record.partition(b"\t")
+        if meta.startswith(b"160000 "):
+            links.add(tree / os.fsdecode(name))
+    return sorted(links)
 
 
-def _sources(workspace: Path) -> list[tuple[Path, str]]:
-    """What to mount over the workspace, as (host path, mode)."""
+def _crosses_link(workspace: Path, path: Path) -> bool:
+    """True when *path*, or a directory on the way to it in *workspace*, is a symlink."""
+    return any(workspace in part.parents and part.is_symlink() for part in [path, *path.parents])
+
+
+def _git_dirs(workspace: Path) -> list[Path]:
+    """The git directories in the workspace that git on the host may use.
+
+    The workspace's own and its absorbed submodules', and those of submodules that keep theirs
+    in their working tree, nested ones included. A submodule reached through a symlink is left
+    out: what the link points to is either outside the workspace or the agent's own work.
+    """
+    dot_git = workspace / ".git"
+    if dot_git.is_symlink():
+        return []
+    if dot_git.is_dir():
+        top = dot_git
+    elif dot_git.is_file() and (outside := _gitfile_target(dot_git)) is not None:
+        top = outside
+    else:
+        return []
+    found: list[Path] = []
+    pending = [(top, workspace)]
+    while pending:
+        root, root_tree = pending.pop(0)
+        for git_dir in _repository_dirs(root):
+            inside = workspace in git_dir.parents
+            if inside:
+                found.append(git_dir)
+            tree = root_tree if git_dir == root else _working_tree(git_dir)
+            if tree is None or not (tree == workspace or workspace in tree.parents):
+                continue
+            # A planted config link stops the launch below, with a clearer message than git's.
+            if not (git_dir / "HEAD").is_file() or (git_dir / "config").is_symlink():
+                continue
+            if not tree.is_dir():
+                continue
+            for link in _gitlinks(git_dir, tree, own_common_dir=inside):
+                embedded = link / ".git"
+                if embedded.is_dir() and not _crosses_link(workspace, embedded):
+                    pending.append((embedded, link))
+    return found
+
+
+def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
+    """What to mount over the workspace, as (host path, mode), for the *git_dirs* in it."""
     dot_git = workspace / ".git"
     _reject_link(dot_git)
     sources: list[tuple[Path, str]] = []
@@ -196,6 +273,7 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
         """
         for path in reversed([directory, *directory.parents]):
             if workspace in path.parents and (path, "rw") not in sources:
+                _reject_link(path)
                 sources.append((path, "rw"))
 
     def protect(path: Path, *, create: bool = False) -> None:
@@ -230,12 +308,11 @@ def _sources(workspace: Path) -> list[tuple[Path, str]]:
         # A linked worktree or submodule: the file names the git directory, which lies outside
         # the workspace and is not mounted. The submodules checked out here point into it.
         sources.append((dot_git, "ro"))
-        git_dir = _gitfile_target(dot_git)
-        for module in _repository_dirs(git_dir) if git_dir is not None else ():
+        outside = _gitfile_target(dot_git)
+        for module in _repository_dirs(outside) if outside is not None else ():
             protect_pointer(module)
-        return sources
 
-    for git_dir in _git_dirs(workspace):
+    for git_dir in git_dirs:
         pin(git_dir)
         for name in _READ_ONLY_DIRS:
             _reject_link(git_dir / name)
@@ -276,10 +353,11 @@ def git_guard_mounts(
     ]
     if not open_targets:
         return []
-    restore_git_redirects(workspace)
+    git_dirs = _git_dirs(workspace)
+    _disarm_redirects(git_dirs)
     return [
         (str(path), f"{target}/{path.relative_to(workspace).as_posix()}", bind_mode(path, mode))
-        for path, mode in _sources(workspace)
+        for path, mode in _sources(workspace, git_dirs)
         for target in open_targets
     ]
 
@@ -294,9 +372,13 @@ def restore_git_redirects(workspace: Path) -> list[Path]:
         return []
     try:
         git_dirs = _git_dirs(workspace)
-    except OSError as exc:  # called after a run too, where it must not raise
+    except (OSError, ValueError) as exc:  # called after a run too, where it must not raise
         warning(f"Could not look for redirects in {workspace / '.git'}: {exc}")
         return []
+    return _disarm_redirects(git_dirs)
+
+
+def _disarm_redirects(git_dirs: list[Path]) -> list[Path]:
     found = []
     for git_dir in git_dirs:
         planted = git_dir / "commondir"

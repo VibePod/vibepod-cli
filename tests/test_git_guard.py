@@ -53,6 +53,31 @@ def _add_submodule(repo: Path, source: Path, path: str) -> None:
     _git(repo, "commit", "--quiet", "-m", f"add {path}")
 
 
+def _embed(repo: Path, source: Path, path: str, *, register: bool = True) -> Path:
+    """Clone *source* into *repo* at *path* and add it with its git directory left in place."""
+    _git(repo, "clone", "--quiet", str(source), path)
+    if register:
+        _git(
+            repo,
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            str(source),
+            path,
+        )
+    else:
+        _git(repo, "add", path)  # an "embedded repository", recorded without .gitmodules
+    _git(repo, "commit", "--quiet", "-m", f"add {path}")
+    return repo / path / ".git"
+
+
+def _fsmonitor_proof(git_dir: Path, proof: Path) -> None:
+    with (git_dir / "config").open("a") as config:
+        config.write(f'[core]\n\tfsmonitor = "touch {proof}; false"\n')
+
+
 def _update_submodules(repo: Path) -> None:
     _git(
         repo,
@@ -208,6 +233,85 @@ def test_submodules_of_linked_worktrees_are_protected_too(repo: Path, tmp_path: 
             assert modes[f"/workspace/{git_dir.as_posix()}/{name}"] == "ro"
         for pinned in (git_dir, *git_dir.parents[:-1]):
             assert modes[f"/workspace/{pinned.as_posix()}"] == "rw"
+
+
+@pytest.mark.parametrize("register", [True, False])
+def test_submodules_that_keep_their_git_dir_in_the_working_tree_are_protected(
+    repo: Path,
+    tmp_path: Path,
+    register: bool,
+) -> None:
+    """Unabsorbed submodules: git status in the superproject runs git with their config."""
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a", register=register)
+    assert embedded.is_dir()
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    for name in ("config", "hooks", "info"):
+        assert modes[f"/workspace/libs/a/.git/{name}"] == "ro"
+    for pinned in ("libs", "libs/a", "libs/a/.git"):
+        assert modes[f"/workspace/{pinned}"] == "rw"
+
+
+def test_embedded_git_dirs_are_found_at_any_depth(repo: Path, tmp_path: Path) -> None:
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a")
+    _embed(embedded.parent, _source(tmp_path, "b"), "vendor/b", register=False)
+    _add_submodule(repo, _source(tmp_path, "c"), "libs/c")
+    _embed(repo / "libs/c", _source(tmp_path, "d"), "tools/d", register=False)
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/libs/a/vendor/b/.git/config"] == "ro"
+    assert modes["/workspace/libs/c/tools/d/.git/config"] == "ro"
+    assert modes["/workspace/libs/c/tools/d/.git"] == "rw"
+
+
+def test_finding_submodules_runs_nothing_from_their_config(repo: Path, tmp_path: Path) -> None:
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a")
+    proof = tmp_path / "ran-on-host"
+    _fsmonitor_proof(repo / ".git", proof)
+    _fsmonitor_proof(embedded, proof)
+
+    assert "/workspace/libs/a/.git/config" in _modes(
+        git_guard.git_guard_mounts(repo, ["/workspace"]),
+    )
+    assert not proof.exists()
+
+
+def test_a_commondir_planted_in_an_embedded_git_dir_is_disarmed(repo: Path, tmp_path: Path) -> None:
+    embedded = _embed(repo, _source(tmp_path, "a"), "libs/a")
+    (embedded / "commondir").write_text("../../evil\n")
+    assert git_guard.restore_git_redirects(repo) == [embedded / "commondir"]
+
+
+def test_a_submodule_behind_a_link_is_left_out(repo: Path, tmp_path: Path) -> None:
+    """What the link points to is outside the workspace or the agent's own work."""
+    _embed(repo, _source(tmp_path, "a"), "libs/a")
+    (repo / "libs").rename(tmp_path / "elsewhere")
+    (repo / "libs").symlink_to(tmp_path / "elsewhere")
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert not any(target.startswith("/workspace/libs") for target in modes)
+
+
+def test_an_index_git_cannot_read_stops_the_launch(repo: Path) -> None:
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    with pytest.raises(ValueError, match="Could not list the submodules"):
+        git_guard.git_guard_mounts(repo, ["/workspace"])
+    # After a run it only warns.
+    assert git_guard.restore_git_redirects(repo) == []
+
+
+def test_without_git_on_the_host_there_are_no_submodules_to_find(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _embed(repo, _source(tmp_path, "a"), "libs/a")
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert "/workspace/.git/config" in _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
 
 
 def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path: Path) -> None:

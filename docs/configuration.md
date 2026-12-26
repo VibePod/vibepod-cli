@@ -485,8 +485,11 @@ reads `config.worktree` files; these are read-only as well, and VibePod creates
 missing ones empty so that the agent cannot create them. The `.git` file in
 each submodule's working tree, which tells git where the submodule's metadata
 is, is read-only too, and the directories that lead to it cannot be renamed or
-removed. Commits, branches, stashes, fetches and `git worktree add` work as
-usual. What changes for the agent:
+removed. A submodule that keeps its metadata in a `.git` directory of its own
+gets the same protection as the workspace. VibePod finds submodules in the
+index, as `git status` does, with `git ls-files` and the repository's
+fsmonitor and hooks turned off. Commits, branches, stashes, fetches and
+`git worktree add` work as usual. What changes for the agent:
 
 - `git config`, `git remote add`, `git branch -m` and `git sparse-checkout`
   fail with "could not write config file". For a commit identity the agent can
@@ -512,7 +515,9 @@ An agent can also create a repository of its own anywhere in the workspace:
 git on the host uses a `.git` file or directory in a subdirectory when it runs
 there. If the agent also adds a submodule entry for that directory to the
 index, which it has to be able to write, `git status` in the top directory runs
-git there too, since it looks into every submodule.
+git there too, since it looks into every submodule. A repository nested in the
+workspace that is not a submodule of it, such as an ignored clone, is not
+protected either.
 
 ## Session and task records
 
