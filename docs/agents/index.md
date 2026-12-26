@@ -417,6 +417,29 @@ vp run <agent> -- <agent-flag> <value>
 For concrete syntax, check the agent's own CLI help. For example, Claude and
 Codex both accept model flags, but their exact flag names and values differ.
 
+## The sandbox description
+
+At each launch, VibePod tells the agent what its sandbox is. The text comes
+from that launch's settings: the workspace and the volumes you mounted (each
+read-write or read-only), whether the proxy records the traffic, whether
+strict network mode leaves no other way out, and the hosts that the filter
+allows or blocks. It ends by asking the agent to stop and say so when a task
+needs something outside the sandbox, instead of working around it. Anthropic's
+[Siren study](https://safeguards.anthropic.com/2026/siren/) found that a short
+description like this made models much less likely to try to get out.
+
+The text is passed for that launch only and is never written to the agent's
+config directory:
+
+| Agent | How it gets the description |
+| ----- | --------------------------- |
+| `claude` | `--append-system-prompt`, for `vp run`, `vp task` and `vp board work` |
+
+Other agents don't get it yet, and neither do ACP sessions (`vp run --acp`),
+where the editor drives the agent, or `vp run claude setup-token`. Set
+`sandbox_brief: false` in the config, or `agents.<agent>.sandbox_brief: false`
+for one agent, if you manage the agent's prompt yourself.
+
 ## Init scripts before startup
 
 Use `agents.<agent>.init` to run shell commands in the container before the agent launches. This is useful for installing extra tools in a custom image workflow.

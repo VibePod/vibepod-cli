@@ -38,6 +38,9 @@ def _default_config() -> dict[str, Any]:
         "log_level": "info",
         "no_color": False,
         "selinux_relabel": False,
+        # Describe the sandbox to agents that take an addition to their system prompt
+        # (core/sandbox_brief.py); `agents.<agent>.sandbox_brief` overrides it.
+        "sandbox_brief": True,
         "agents": {
             "claude": {
                 "enabled": True,

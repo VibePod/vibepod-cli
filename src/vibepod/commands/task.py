@@ -70,6 +70,7 @@ from vibepod.core.profiles import resolve_profile
 from vibepod.core.provider_launch import prepare_launch
 from vibepod.core.provider_runtime import WRAPPED_AGENTS, bootstrap_volume, wrap_provider_command
 from vibepod.core.proxy_filter import remove_container_policy
+from vibepod.core.sandbox_brief import launch_brief_arguments
 from vibepod.core.tasks import (
     TASK_STATUS_CANCELLED,
     TASK_STATUS_COMPLETED,
@@ -765,6 +766,16 @@ def launch_task(
         else:
             warning(f"--ikwid has no effect for agent '{selected}' (no auto-approve flag defined)")
 
+    # The sandbox's description, for agents that take an addition to their system prompt.
+    brief_args = launch_brief_arguments(
+        spec,
+        config,
+        agent_cfg,
+        profile=active_profile,
+        strict=strict,
+        custom_volumes=custom_volumes,
+    )
+
     if spec.headless_command:
         # The one-shot invocation replaces the interactive command outright
         # (dsh runs `dsh web` interactively but `dsh --profile headless` one-shot).
@@ -776,6 +787,7 @@ def launch_task(
         command = (
             list(base_command or [])
             + ikwid_prefix
+            + brief_args
             + list(spec.headless_prefix or [])
             + provider_args
             + passthrough_args
@@ -785,6 +797,7 @@ def launch_task(
         command = (
             list(base_command or [])
             + ikwid_prefix
+            + brief_args
             + list(spec.headless_prefix or [])
             + provider_args
             + [prompt]
