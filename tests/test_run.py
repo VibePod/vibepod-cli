@@ -19,7 +19,7 @@ from vibepod.cli import app
 from vibepod.commands import run as run_cmd
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
 from vibepod.core import acp as acp_mod
-from vibepod.core import launch, skills_engine
+from vibepod.core import git_guard, launch, skills_engine
 from vibepod.core.acp import AcpClientChannel
 from vibepod.core.agents import get_agent_spec, rootless_podman_identity
 from vibepod.core.docker import DockerClientError, DockerManager
@@ -1891,6 +1891,7 @@ class _StubDockerManager:
         self.pulled: list[str] = []
         self.rootless_podman = rootless_podman
         self.run_kwargs: dict | None = None
+        self.started = False
         self._container = type(
             "_Container",
             (),
@@ -1919,6 +1920,9 @@ class _StubDockerManager:
 
     def run_agent(self, **kwargs) -> object:  # type: ignore[no-untyped-def]
         self.run_kwargs = kwargs
+        if kwargs.get("before_start") is not None:
+            kwargs["before_start"](self._container)  # raises: the container never starts
+        self.started = True
         return self._container
 
     def networks_with_running_containers(self) -> list[str]:
@@ -4803,34 +4807,47 @@ def test_a_run_disarms_git_redirects_when_it_exits(
     assert restored == ([] if detach else expected)
 
 
-def test_a_container_without_its_watcher_is_removed_and_disarmed(
+def test_the_watcher_runs_before_the_agent_does(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Nothing would disarm what it plants, so the agent must not run."""
+    """The agent can plant a `commondir` as soon as it starts."""
+    stub = _StubDockerManager()
+    monkeypatch.setattr(run_cmd, "get_config", _make_config)
+    monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
+    _protect(monkeypatch)
+    agent_started: list[bool] = []
+    monkeypatch.setattr(
+        run_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): agent_started.append(stub.started),
+    )
+
+    run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
+
+    assert agent_started == [False]
+
+
+def test_an_agent_without_its_watcher_never_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Nothing would disarm what it plants."""
     stub = _StubDockerManager()
     monkeypatch.setattr(run_cmd, "get_config", _make_config)
     monkeypatch.setattr(run_cmd, "DockerManager", lambda: stub)
     _protect(monkeypatch)
 
     def no_watcher(container_id, workspace, known=()):
-        raise OSError("Resource temporarily unavailable")
+        raise git_guard.WatcherNotStarted("Resource temporarily unavailable")
 
-    removed: list[object] = []
-    restored: list[list[Path]] = []
     monkeypatch.setattr(run_cmd, "start_redirect_watcher", no_watcher)
-    monkeypatch.setattr(run_cmd, "_remove_container_quietly", removed.append)
-    monkeypatch.setattr(
-        run_cmd,
-        "restore_git_redirects",
-        lambda workspace, known=(): restored.append(list(known)),
-    )
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(typer.Exit) as exc_info:
         run_cmd.run(agent="claude", workspace=tmp_path, detach=True)
 
-    assert removed == [stub._container]
-    assert restored == [[tmp_path.resolve() / ".git"]]
+    assert exc_info.value.exit_code == 1
+    assert stub.started is False
 
 
 def test_the_watcher_starts_before_a_container_that_exits_at_once_stops_the_launch(

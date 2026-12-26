@@ -663,6 +663,10 @@ def restore_git_redirects(workspace: Path, known: Iterable[Path] = ()) -> list[P
     return _disarm_redirects(git_dirs)
 
 
+class WatcherNotStarted(RuntimeError):
+    """The process that disarms a container's redirects could not start."""
+
+
 def start_redirect_watcher(
     container_id: str,
     workspace: Path,
@@ -670,12 +674,16 @@ def start_redirect_watcher(
 ) -> None:
     """Disarm the redirects in *workspace* once the container has exited, from a process of its own.
 
-    Started for every protected container as soon as it exists, so that a launch that fails
-    later, or a session that loses its terminal, still ends with the redirects disarmed. *known*
-    are the git directories found at launch. Raises OSError when the process cannot start; the
-    container must not run then, as nothing would disarm what it plants.
+    Started for every protected container once it is created and before it starts, so that a
+    launch that fails later, or a session that loses its terminal, still ends with the redirects
+    disarmed. *known* are the git directories found at launch. Raises WatcherNotStarted when the
+    process cannot start; the container must not start then, as nothing would disarm what it
+    plants.
     """
-    start_vp_helper("task", "_disarm-git", container_id, str(workspace), *map(str, known))
+    try:
+        start_vp_helper("task", "_disarm-git", container_id, str(workspace), *map(str, known))
+    except OSError as exc:
+        raise WatcherNotStarted(str(exc)) from exc
 
 
 def disarm_after_exit(

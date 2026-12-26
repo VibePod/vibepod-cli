@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from vibepod.cli import app
 from vibepod.commands import task as task_cmd
+from vibepod.core import git_guard
 from vibepod.core.agents import AGENT_SPECS
 from vibepod.core.docker import DockerClientError
 from vibepod.core.tasks import TaskStore
@@ -72,6 +73,7 @@ class _CapturingDockerManager:
 
     def __init__(self) -> None:
         self.run_kwargs: dict | None = None
+        self.started = False
 
     def ensure_network(self, name: str) -> None:
         pass
@@ -98,7 +100,7 @@ class _CapturingDockerManager:
 
     def run_agent(self, **kwargs):
         self.run_kwargs = kwargs
-        return type(
+        container = type(
             "_Container",
             (),
             {
@@ -111,6 +113,10 @@ class _CapturingDockerManager:
                 "logs": lambda self, **kw: b"",
             },
         )()
+        if kwargs.get("before_start") is not None:
+            kwargs["before_start"](container)  # raises: the container never starts
+        self.started = True
+        return container
 
 
 class _NoSocketMountManager(_CapturingDockerManager):
@@ -876,38 +882,50 @@ def test_the_watcher_starts_with_the_container_before_the_launch_can_fail(
     assert [container_id for container_id, _, _ in started] == ["cid123456789012"]
 
 
-def test_a_task_without_its_watcher_is_removed_and_disarmed(
-    monkeypatch,
-    tmp_path,
-    tmp_task_store,
-) -> None:
-    removed: list[bool] = []
+def test_the_watcher_runs_before_the_task_does(monkeypatch, tmp_path, tmp_task_store) -> None:
+    managers: list[_CapturingDockerManager] = []
 
     class _Manager(_CapturingDockerManager):
-        def run_agent(self, **kwargs):
-            container = super().run_agent(**kwargs)
-            type(container).remove = lambda self, force=False: removed.append(force)
-            return container
+        def __init__(self) -> None:
+            super().__init__()
+            managers.append(self)
+
+    task_started: list[bool] = []
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
+    _protect(monkeypatch)
+    monkeypatch.setattr(
+        task_cmd,
+        "start_redirect_watcher",
+        lambda container_id, workspace, known=(): task_started.append(managers[-1].started),
+    )
+
+    task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
+
+    assert task_started == [False]
+
+
+def test_a_task_without_its_watcher_never_starts(monkeypatch, tmp_path, tmp_task_store) -> None:
+    managers: list[_CapturingDockerManager] = []
+
+    class _Manager(_CapturingDockerManager):
+        def __init__(self) -> None:
+            super().__init__()
+            managers.append(self)
 
     def no_watcher(container_id, workspace, known=()):
-        raise OSError("Resource temporarily unavailable")
+        raise git_guard.WatcherNotStarted("Resource temporarily unavailable")
 
-    restored: list[list[Path]] = []
     monkeypatch.setattr(task_cmd, "get_config", _make_config)
     monkeypatch.setattr(task_cmd, "DockerManager", _Manager)
     _protect(monkeypatch)
     monkeypatch.setattr(task_cmd, "start_redirect_watcher", no_watcher)
-    monkeypatch.setattr(
-        task_cmd,
-        "restore_git_redirects",
-        lambda workspace, known=(): restored.append(list(known)),
-    )
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(typer.Exit) as exc_info:
         task_cmd.task_create(agent="claude", prompt="do a thing", workspace=tmp_path)
 
-    assert removed == [True]
-    assert restored == [[tmp_path.resolve() / ".git"]]
+    assert exc_info.value.exit_code == 1
+    assert managers[-1].started is False
     assert tmp_task_store.list() == []
 
 

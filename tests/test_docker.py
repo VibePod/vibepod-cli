@@ -159,6 +159,143 @@ def test_run_agent_podman_branch_honors_start_false(tmp_path: Path) -> None:
     assert f"{tmp_path / 'workspace'}:{tmp_path / 'workspace'}:rw" in binds
 
 
+class _PreparedContainer:
+    def __init__(self, events: list[str], *, fail_start: bool = False, fail_remove: bool = False):
+        self.id = "prepared"
+        self.name = "vibepod-claude-prepared"
+        self.events = events
+        self.fail_start = fail_start
+        self.fail_remove = fail_remove
+
+    def start(self) -> None:
+        self.events.append("start")
+        if self.fail_start:
+            raise docker_mod.APIError("port is already allocated")
+
+    def remove(self, force: bool = False) -> None:
+        self.events.append(f"remove force={force}")
+        if self.fail_remove:
+            raise docker_mod.APIError("daemon gone")
+
+
+class _PreparingClient:
+    """The high-level docker-py API, as far as run_agent uses it to create and start."""
+
+    def __init__(self, *, missing_image: bool = False, **container: bool) -> None:
+        self.events: list[str] = []
+        self.missing_image = missing_image
+        self.container = _PreparedContainer(self.events, **container)
+        client = self
+
+        class _Containers:
+            def create(self, **kwargs):
+                if client.missing_image:
+                    client.missing_image = False
+                    raise docker_mod.ImageNotFound("no such image")
+                assert kwargs["detach"] is True
+                client.events.append("create")
+                return client.container
+
+            def run(self, **kwargs):
+                raise AssertionError("starts before before_start ran")
+
+        class _Images:
+            def pull(self, image, platform=None):
+                client.events.append(f"pull {image}")
+
+        self.containers = _Containers()
+        self.images = _Images()
+
+
+def _prepared_manager(tmp_path: Path, client: object) -> DockerManager:
+    manager = object.__new__(DockerManager)
+    manager.client = client  # type: ignore[assignment]
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "agents" / "claude").mkdir(parents=True)
+    return manager
+
+
+def test_run_agent_calls_before_start_between_creating_and_starting(tmp_path: Path) -> None:
+    """The redirect watcher must be running before the agent is."""
+    client = _PreparingClient(missing_image=True)
+    manager = _prepared_manager(tmp_path, client)
+
+    container = _run_acp_agent(
+        manager,
+        tmp_path,
+        before_start=lambda created: client.events.append(f"before_start {created.id}"),
+    )
+
+    assert container is client.container
+    assert client.events == [
+        "pull vibepod/claude:latest",  # as containers.run does for a missing image
+        "create",
+        "before_start prepared",
+        "start",
+    ]
+
+
+def test_run_agent_removes_a_container_whose_before_start_fails(tmp_path: Path) -> None:
+    client = _PreparingClient()
+    manager = _prepared_manager(tmp_path, client)
+
+    def fail(created: object) -> None:
+        raise RuntimeError("no watcher")
+
+    with pytest.raises(RuntimeError, match="no watcher"):
+        _run_acp_agent(manager, tmp_path, before_start=fail)
+
+    assert client.events == ["create", "remove force=True"]
+
+
+def test_run_agent_removes_a_prepared_container_that_does_not_start(tmp_path: Path) -> None:
+    """Else the watcher would wait for a container that never runs."""
+    client = _PreparingClient(fail_start=True)
+    manager = _prepared_manager(tmp_path, client)
+
+    with pytest.raises(DockerClientError, match="port is already allocated"):
+        _run_acp_agent(manager, tmp_path, before_start=lambda created: None)
+
+    assert client.events == ["create", "start", "remove force=True"]
+
+
+def test_a_container_that_cannot_be_removed_after_before_start_failed_is_named(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client = _PreparingClient(fail_remove=True)
+    manager = _prepared_manager(tmp_path, client)
+
+    def fail(created: object) -> None:
+        raise RuntimeError("no watcher")
+
+    with pytest.raises(RuntimeError, match="no watcher"):
+        _run_acp_agent(manager, tmp_path, before_start=fail)
+
+    assert "start" not in client.events
+    captured = capsys.readouterr()
+    assert "vibepod-claude-prepared was not started" in captured.out + captured.err
+
+
+@pytest.mark.parametrize("start", [True, False])
+def test_run_agent_calls_before_start_before_the_low_level_start(
+    tmp_path: Path,
+    start: bool,
+) -> None:
+    """Podman's keep-id and ACP create the container through the low-level API."""
+    client = _AcpLowLevelClient()
+    manager = _prepared_manager(tmp_path, client)
+    seen: list[object] = []
+
+    def before_start(created: object) -> None:
+        seen.append((created, client.api.started))
+
+    _run_acp_agent(manager, tmp_path, userns_mode="keep-id", start=start, before_start=before_start)
+
+    assert seen == [({"id": "created"}, None)]
+    assert client.api.started == ("created" if start else None)
+
+
 # ---------------------------------------------------------------------------
 # SELinux bind relabeling
 # ---------------------------------------------------------------------------

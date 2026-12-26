@@ -32,6 +32,7 @@ from vibepod.core.allowed_dirs import add_allowed_dir, is_dir_allowed, is_protec
 from vibepod.core.config import get_config
 from vibepod.core.docker import DockerClientError, DockerManager, _is_latest_tag, bind_mode
 from vibepod.core.git_guard import (
+    WatcherNotStarted,
     git_guard_mounts,
     restore_git_redirects,
     start_redirect_watcher,
@@ -1312,6 +1313,12 @@ def run(
         launch_labels[_STRICT_NETWORK_LABEL] = "true"
         launch_labels[_STRICT_NETWORK_NAME_LABEL] = agent_network
     auto_remove = bool(config.get("auto_remove", True))
+
+    def _watch(created: Any) -> None:
+        # Taken out at the end of an attached run too, but nothing waits for a detached one, and
+        # a launch can fail or lose its terminal before then. Started before the agent is.
+        start_redirect_watcher(created.id, workspace_path, git_dirs)
+
     try:
         container = manager.run_agent(
             agent=selected_agent,
@@ -1335,32 +1342,21 @@ def run(
             workspace_mount_path=acp_workspace_mount,
             start=not acp,
             tty=not acp,
+            before_start=_watch if git_mounts else None,
         )
-    except Exception:
+    except Exception as exc:
         if proxy_policy_id is not None:
             remove_container_policy(config, proxy_policy_id)
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
-        raise
-    if git_mounts:
-        # Taken out at the end of an attached run too, but nothing waits for a detached one,
-        # and a launch can fail or lose its terminal before then.
-        try:
-            start_redirect_watcher(container.id, workspace_path, git_dirs)
-        except OSError as exc:
+        if isinstance(exc, WatcherNotStarted):
             error(
                 "Could not start the process that disarms git redirects when the agent exits: "
-                f"{exc}. Removing the container.",
+                f"{exc}. The agent was not started.",
             )
-            _remove_container_quietly(container)
-            restore_git_redirects(workspace_path, git_dirs)
-            if proxy_policy_id is not None:
-                remove_container_policy(config, proxy_policy_id)
-            if herdr_pane:
-                _release_herdr_agent(selected_agent)
-                _clear_herdr_metadata(selected_agent)
             raise typer.Exit(1) from exc
+        raise
 
     container.reload()
     if container.status != "running" and not (acp and container.status == "created"):

@@ -39,10 +39,10 @@ from vibepod.core.docker import (
     bind_mode,
 )
 from vibepod.core.git_guard import (
+    WatcherNotStarted,
     disarm_after_exit,
     git_guard_mounts,
     refuse_writable_aliases,
-    restore_git_redirects,
     start_redirect_watcher,
 )
 from vibepod.core.herdr import (
@@ -962,6 +962,12 @@ def launch_task(
         if strict:
             launch_labels[STRICT_NETWORK_LABEL] = "true"
             launch_labels[STRICT_NETWORK_NAME_LABEL] = agent_network
+
+        def _watch(created: Any) -> None:
+            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit,
+            # also when the launch fails from here on. Started before the task is.
+            start_redirect_watcher(created.id, workspace_path, git_dirs)
+
         try:
             container = manager.run_agent(
                 agent=selected,
@@ -982,29 +988,18 @@ def launch_task(
                 entrypoint=entrypoint,
                 userns_mode=agent_userns_mode,
                 extra_labels=launch_labels,
+                before_start=_watch if git_mounts else None,
             )
-        except Exception:
+        except Exception as exc:
             if proxy_policy_id is not None:
                 remove_container_policy(config, proxy_policy_id)
-            raise
-        if git_mounts:
-            # Nothing here waits for the task, so a `commondir` it plants is taken out on exit,
-            # also when the launch fails from here on.
-            try:
-                start_redirect_watcher(container.id, workspace_path, git_dirs)
-            except OSError as exc:
+            if isinstance(exc, WatcherNotStarted):
                 error(
                     "Could not start the process that disarms git redirects when the task "
-                    f"exits: {exc}. Removing the container.",
+                    f"exits: {exc}. The task was not started.",
                 )
-                try:
-                    container.remove(force=True)
-                except Exception as cleanup_exc:
-                    warning(f"Container {container.name} may be orphaned: {cleanup_exc}")
-                restore_git_redirects(workspace_path, git_dirs)
-                if proxy_policy_id is not None:
-                    remove_container_policy(config, proxy_policy_id)
                 raise typer.Exit(1) from exc
+            raise
 
         container.reload()
         if container.status not in {"running", "created"}:
