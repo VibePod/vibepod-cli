@@ -15,7 +15,7 @@ from rich.prompt import Confirm, Prompt
 
 from vibepod import __version__
 from vibepod.constants import EXIT_DOCKER_NOT_RUNNING, SUPPORTED_AGENTS
-from vibepod.core import skills_engine
+from vibepod.core import handoff, skills_engine
 from vibepod.core.acp import AcpClientChannel
 from vibepod.core.agents import (
     AGENT_SPECS,
@@ -1282,6 +1282,8 @@ def run(
             )
 
     info(f"Starting {selected_agent} with image {image}")
+    # Before the container runs: an agent with a prompt starts to work at once.
+    host_run_files: handoff.Snapshot = {} if detach else handoff.snapshot(workspace_path)
     container_user = rootless_user
     if not rootless_podman and spec.run_as_host_user:
         container_user = _host_user()
@@ -1481,6 +1483,7 @@ def run(
         if herdr_pane:
             _release_herdr_agent(selected_agent)
             _clear_herdr_metadata(selected_agent)
+        handoff.report(workspace_path, host_run_files)
 
     if selected_agent == "claude" and "setup-token" in passthrough_args and exit_reason == "normal":
         _capture_claude_setup_token(config_dir)
