@@ -905,7 +905,7 @@ def test_a_redirect_in_a_submodule_git_cannot_read_is_disarmed_too(
     assert git_guard.restore_git_redirects(repo) == [planted]
 
 
-@pytest.mark.parametrize("blocker", ["directory", "files"])
+@pytest.mark.parametrize("blocker", ["directory", "file", "every name"])
 def test_a_redirect_is_disarmed_even_when_the_agent_took_the_name_it_is_renamed_to(
     repo: Path,
     blocker: str,
@@ -913,17 +913,21 @@ def test_a_redirect_is_disarmed_even_when_the_agent_took_the_name_it_is_renamed_
     git_dir = repo / ".git"
     planted = git_dir / "commondir"
     planted.write_text("../../elsewhere\n")
-    if blocker == "directory":
-        (git_dir / "commondir.removed-by-vibepod").mkdir()
-    else:
-        (git_dir / "commondir.removed-by-vibepod").mkdir()
-        for n in range(1, 100):
-            (git_dir / f"commondir.removed-by-vibepod.{n}").mkdir()
+    taken = [git_dir / "commondir.removed-by-vibepod"]
+    if blocker == "every name":
+        taken += [git_dir / f"commondir.removed-by-vibepod.{n}" for n in range(1, 100)]
+    for n, name in enumerate(taken):
+        if blocker == "directory" or (blocker == "every name" and n % 2):
+            name.mkdir()
+        else:
+            name.write_text("the agent's\n")
 
     assert git_guard.restore_git_redirects(repo) == [planted]
 
     assert not os.path.lexists(planted)
-    if blocker == "directory":
+    for name in taken:  # nothing of the agent's is overwritten
+        assert name.is_dir() or name.read_text() == "the agent's\n"
+    if blocker != "every name":
         assert (git_dir / "commondir.removed-by-vibepod.1").read_text() == "../../elsewhere\n"
 
 
