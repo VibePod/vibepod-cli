@@ -409,13 +409,16 @@ def _sources(workspace: Path, git_dirs: list[Path]) -> list[tuple[Path, str]]:
                 f"it, or launch with {PROTECT_ENV}=false if you made it yourself.",
             )
 
-    included: set[Path] = set()
+    # How few includes deep each config file was reached. Git counts the depth along the way it
+    # takes, and the way found first can be a longer one that git skips: a file reached again on
+    # a shorter way is read again. At most ten times, as each time is shallower.
+    shallowest: dict[Path, int] = {}
 
     def protect_includes(config: Path, depth: int = 0) -> None:
         """Protect the files that *config* includes in the workspace, as deep as git follows."""
-        if depth >= _MAX_INCLUDE_DEPTH or config in included:
+        if depth >= min(_MAX_INCLUDE_DEPTH, shallowest.get(config, _MAX_INCLUDE_DEPTH)):
             return
-        included.add(config)
+        shallowest[config] = depth
         for value in _included_paths(config):
             value = os.path.expanduser(value)
             if value.startswith(("~", "%(prefix)/")):

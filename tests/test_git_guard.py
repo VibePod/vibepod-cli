@@ -430,6 +430,32 @@ def test_a_link_on_the_way_to_a_submodule_is_never_mounted(repo: Path, tmp_path:
         git_guard.git_guard_mounts(repo, ["/workspace"])
 
 
+def test_an_include_reached_late_on_a_long_way_is_followed_again_on_a_short_one(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Git stops ten includes deep, on the way it takes: a skipped long way must not count."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    chain = [outside / f"b{n}.gitconfig" for n in range(1, 9)]
+    shared = outside / "x.gitconfig"
+    for current, following in zip(chain, [*chain[1:], shared], strict=True):
+        current.write_text(f"[include]\n\tpath = {following}\n")
+    shared.write_text(f"[include]\n\tpath = {repo / 'y.gitconfig'}\n")
+    (repo / "y.gitconfig").write_text(f"[include]\n\tpath = {repo / 'z.gitconfig'}\n")
+    (repo / "z.gitconfig").write_text("[vp]\n\tprobe = read\n")
+    with (repo / ".git" / "config").open("a") as config:
+        # Git skips the long way, which reaches x.gitconfig nine includes deep.
+        config.write(f'[includeIf "gitdir:/nowhere/"]\n\tpath = {chain[0]}\n')
+        config.write(f"[include]\n\tpath = {shared}\n")
+    assert _git(repo, "config", "vp.probe") == "read\n"
+
+    modes = _modes(git_guard.git_guard_mounts(repo, ["/workspace"]))
+
+    assert modes["/workspace/y.gitconfig"] == "ro"
+    assert modes["/workspace/z.gitconfig"] == "ro"
+
+
 @pytest.mark.parametrize(
     "include",
     [
