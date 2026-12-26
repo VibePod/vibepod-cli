@@ -10,7 +10,7 @@ metric collection — stays active.
 
 ## Supported agents
 
-Fourteen agents ship an ACP adapter command. They split into two kinds, which
+Fifteen agents ship an ACP adapter command. They split into two kinds, which
 differ in what has to happen before the first JSON-RPC frame:
 
 | Agent      | Adapter                                     |
@@ -29,23 +29,28 @@ differ in what has to happen before the first JSON-RPC frame:
 | `claude`   | `npx @agentclientprotocol/claude-agent-acp`  |
 | `codex`    | `npx @agentclientprotocol/codex-acp`         |
 | `pi`       | `npx pi-acp` — community adapter             |
+| `amp`      | `npx amp-acp` — community adapter            |
 
 The first eleven run a binary that is already in the image, so they start
-offline and immediately. `claude`, `codex` and `pi` fetch their adapter with
-npx, which needs the package registry reachable through the proxy filter and
-adds startup latency: `claude` and `codex` download on every launch, `pi`
-only on the first one, because its npm cache lives in the config mount. The
+offline and immediately. `claude`, `codex`, `pi` and `amp` fetch their adapter
+with npx, which needs the package registry reachable through the proxy filter
+and adds startup latency: `claude` and `codex` download on every launch, `pi`
+and `amp` only on the first one, because their npm cache lives in the config
+mount. The
 `pi` adapter is a community project, [svkozak/pi-acp](https://github.com/svkozak/pi-acp),
 that runs the `pi` installed in the image and needs pi 0.80.4 or newer. It
 prints pi's startup info (version, skills, prompts) into the first session;
 `quietStartup: true` in pi's settings silences it (pi's settings live under
 `~/.config/vibepod/agents/pi/.pi/agent/` on the host, or in
-`<project>/.pi/settings.json`). The claude and codex adapters bundle a copy
-of their agent CLI; VibePod points
-them at the image's own binary instead
-(`CLAUDE_CODE_EXECUTABLE` and `CODEX_PATH`), so the version the image pins is
-the one that runs, and an optional platform package that npm skipped does not
-abort the launch. Override the variable in `agents.<agent>.env` when a custom
+`<project>/.pi/settings.json`). The `amp` adapter is a community project as
+well, [tao12345666333/amp-acp](https://github.com/tao12345666333/amp-acp),
+listed in the ACP registry; Amp has no ACP server of its own. Its first launch
+is the slowest: the adapter depends on its own copy of `@ampcode/cli`, so npx
+also downloads that package's native binary (about 70 MB compressed). The
+claude, codex and amp adapters bundle a copy of their agent CLI; VibePod points
+them at the image's own binary instead (`CLAUDE_CODE_EXECUTABLE`, `CODEX_PATH`
+and `AMP_CLI_PATH`), so the version the image pins is the one that runs, and an
+optional platform package that npm skipped does not abort the launch. Override the variable in `agents.<agent>.env` when a custom
 image installs the binary elsewhere.
 
 Other agents abort with an error listing the supported agents (you can still

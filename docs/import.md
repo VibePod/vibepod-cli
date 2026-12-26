@@ -73,8 +73,9 @@ needs `--with-credentials` as well.
 | `junie`    | `~/.junie` (or `$JUNIE_HOME`)                          |
 | `cursor`   | `~/.cursor`, `~/.config/cursor`                        |
 | `warp`     | `~/.config/warp-terminal/cli`, `~/.warp/custom_model_routers` |
+| `amp`      | `~/.config/amp`, `~/.local/share/amp`                  |
 
-Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor and Warp also read skills from the
+Codex, opencode, Auggie, Tau, jcode, dsh, Hermes, Cline, Cursor, Warp and Amp also read skills from the
 shared `~/.agents/skills` directory, so their import copies it too (category
 `skills`). Freebuff reads that directory as well, but outside its persisted
 config mount, so it is not imported for Freebuff.
@@ -92,6 +93,11 @@ IDE, so `vp import cursor` copies only the CLI's own files and never the IDE's
 Warp terminal app, so `vp import warp` copies only the Agent CLI's `cli`
 subdirectory and the custom model routers. On macOS the Agent CLI keeps its
 settings in `~/.warp_cli` instead, which is not imported.
+
+Amp keeps its threads on the Amp server, so `vp import amp` has no thread
+history to copy; `--with-sessions` takes only the local prompt history
+(`~/.local/share/amp/history.jsonl`). Its cache and logs in `~/.cache/amp` are
+never imported.
 
 ## Profiles
 
@@ -161,7 +167,10 @@ files under `~/.config/jcode`), Freebuff
 the Keychain instead; log in inside the pod when nothing is copied. The Warp
 Agent CLI keeps its login only in the system keychain (Secret Service on Linux,
 Keychain on macOS) on every platform, so there is never a credential file to
-copy: log in inside the pod.
+copy: log in inside the pod. Amp keeps its login and saved API keys in
+`~/.local/share/amp/secrets.json`, on macOS as well, unless its experimental
+native secret storage was turned on; then nothing is copied and you log in
+inside the pod.
 
 ## Model providers
 

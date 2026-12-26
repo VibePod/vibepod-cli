@@ -486,3 +486,22 @@ def test_default_config_includes_warp_agent(monkeypatch, tmp_path: Path) -> None
     # Unlike dsh, this integration publishes nothing.
     assert warp["ports"] == []
     assert warp["init"] == []
+
+
+def test_default_config_includes_amp_agent(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("VP_CONFIG_DIR", str(tmp_path))
+    # Default images are resolved at import time, so VP_IMAGE_* in the test
+    # environment would leak in; pin the entry the config must pick up.
+    monkeypatch.setitem(DEFAULT_IMAGES, "amp", "example/amp:default")
+    config = get_config()
+
+    amp = config["agents"]["amp"]
+
+    assert amp["enabled"] is True
+    assert amp["image"] == "example/amp:default"
+    assert amp["auto_pull"] is None
+    assert amp["env"] == {}
+    assert amp["volumes"] == []
+    # Unlike dsh, this integration publishes nothing.
+    assert amp["ports"] == []
+    assert amp["init"] == []

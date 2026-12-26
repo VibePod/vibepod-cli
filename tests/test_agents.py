@@ -188,6 +188,30 @@ def test_warp_spec_matches_container_contract() -> None:
     assert spec.preview is False
 
 
+def test_amp_spec_matches_container_contract() -> None:
+    spec = get_agent_spec("amp")
+    assert spec.id == "amp"
+    assert spec.provider == "sourcegraph"
+    assert spec.image == DEFAULT_IMAGES["amp"]
+    assert spec.config_subdir == "amp"
+    assert spec.command == ["amp"]
+    assert spec.config_mount_path == "/config"
+    assert spec.extra_env == {
+        "HOME": "/config",
+        "AMP_SKIP_UPDATE_CHECK": "1",
+        "AMP_CLI_PATH": "/usr/local/bin/amp",
+    }
+    assert spec.ikwid_args == ["--dangerously-allow-all"]
+    # `-x` takes the prompt as its value, so no `--` separator is added.
+    assert spec.headless_prefix == ["-x"]
+    assert spec.headless_options_before_prompt is False
+    assert spec.headless_command is None
+    assert spec.acp_command == ["npx", "-y", "amp-acp"]
+    assert spec.llm_env_map is None
+    assert spec.llm_model_args is None
+    assert spec.preview is False
+
+
 def test_dsh_spec_matches_container_contract() -> None:
     spec = get_agent_spec("dsh")
     assert spec.id == "dsh"
@@ -359,6 +383,7 @@ def test_agents_without_llm_env_map() -> None:
         "junie",
         "cursor",
         "warp",
+        "amp",
     ):
         spec = get_agent_spec(agent)
         assert spec.llm_env_map is None, f"{agent} should not have llm_env_map"
@@ -386,6 +411,7 @@ def test_acp_commands_match_contract() -> None:
         "cline": ["cline", "--acp"],
         "junie": ["junie", "--acp=true"],
         "cursor": ["cursor-agent", "acp"],
+        "amp": ["npx", "-y", "amp-acp"],
     }
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)
@@ -404,7 +430,7 @@ def test_in_image_acp_commands_extend_the_launch_command() -> None:
     Agents driven by an external adapter (npx packages, vibe's ``vibe-acp``
     console script) are exempt.
     """
-    external_adapters = {"claude", "codex", "vibe", "pi", "hermes"}
+    external_adapters = {"claude", "codex", "vibe", "pi", "hermes", "amp"}
     for agent in SUPPORTED_AGENTS:
         spec = get_agent_spec(agent)
         if spec.acp_command is None or agent in external_adapters:
@@ -431,6 +457,7 @@ def test_opencode_spec_matches_container_contract() -> None:
 
 
 def test_acp_adapters_drive_the_image_binaries() -> None:
-    """claude/codex adapters bundle their own CLI; the images point them at theirs."""
+    """claude/codex/amp adapters bundle their own CLI; the images point them at theirs."""
     assert get_agent_spec("codex").extra_env["CODEX_PATH"] == "/usr/local/bin/codex"
     assert get_agent_spec("claude").extra_env["CLAUDE_CODE_EXECUTABLE"] == "/usr/local/bin/claude"
+    assert get_agent_spec("amp").extra_env["AMP_CLI_PATH"] == "/usr/local/bin/amp"

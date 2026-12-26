@@ -66,6 +66,14 @@ The CLI is interactive only (no one-shot mode, no ACP), so the spec has neither
 `headless_prefix` nor `acp_command`. `vp import warp` must never list
 `~/.local/share/keyrings`: on the host that is the user's whole login keyring.
 
+Amp's image contract is `HOME=/config`, with settings in `~/.config/amp`, the
+login in `~/.local/share/amp/secrets.json` and logs in `~/.cache/amp`; threads
+live on the Amp server. The npm-installed binary is under `/usr/local`, already
+reserved for ACP binds. Tasks run `amp -x "<prompt>"` (the prompt is the value
+of `-x`), `--ikwid` adds the hidden `--dangerously-allow-all`, and ACP goes
+through the community `amp-acp` adapter via npx, pointed at the image's binary
+with `AMP_CLI_PATH`.
+
 ## Interactive attach
 
 Windows attach is a separate code path that Linux CI only reaches through

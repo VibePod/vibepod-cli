@@ -448,6 +448,41 @@ AGENT_SPECS: dict[str, AgentSpec] = {
         # It takes no prompt argument, has no print mode and ships no Agent
         # Client Protocol server.
     ),
+    "amp": AgentSpec(
+        "amp",
+        "sourcegraph",
+        DEFAULT_IMAGES["amp"],
+        "amp",
+        ["amp"],
+        "/config",
+        # Amp derives all user state from HOME: ~/.config/amp (settings.json,
+        # skills, plugins, global AGENTS.md), ~/.local/share/amp (secrets.json,
+        # which holds the login and API keys) and ~/.cache/amp (logs). Threads
+        # are stored on the Amp server, not on this mount. AMP_API_KEY, when
+        # set through agents.amp.env, takes precedence over the saved login.
+        # AMP_SKIP_UPDATE_CHECK: the image pins a release, so the CLI must not
+        # check for or install updates. Set here as well as in the image so an
+        # image override cannot bring it back.
+        # AMP_CLI_PATH points the ACP adapter at the image's binary instead of
+        # the copy of @ampcode/cli it installs as a dependency, so the version
+        # the image pins is the one that runs.
+        # No llm_env_map: models are served through the Amp account (--mode,
+        # --model), with no OpenAI-compatible base URL to route. The CLI is a
+        # Bun binary that honours HTTP(S)_PROXY and NODE_EXTRA_CA_CERTS natively.
+        {"HOME": "/config", "AMP_SKIP_UPDATE_CHECK": "1", "AMP_CLI_PATH": "/usr/local/bin/amp"},
+        # Hidden from --help; the error Amp prints when execute mode needs an
+        # approval asks for it, and the ACP adapter passes it in bypass mode.
+        ikwid_args=["--dangerously-allow-all"],
+        # `-x/--execute [message]` takes the prompt as its optional value and
+        # task.py emits base_command + ikwid_prefix + headless_prefix +
+        # [prompt], which yields `amp --dangerously-allow-all -x "<prompt>"`.
+        # Execute mode prints the last assistant message and exits non-zero
+        # when a tool call needs an approval it cannot ask for.
+        headless_prefix=["-x"],
+        # Amp has no built-in ACP server; amp-acp is the adapter listed in the
+        # ACP registry (community project, tao12345666333/amp-acp).
+        acp_command=["npx", "-y", "amp-acp"],
+    ),
 }
 
 _SHORTCUT_BY_AGENT = {agent: shortcut for shortcut, agent in AGENT_SHORTCUTS.items()}
