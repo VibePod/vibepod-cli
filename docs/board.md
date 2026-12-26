@@ -111,7 +111,7 @@ vp board work VP --agent codex --repo ~/src/app --poll 2m
 | `--existing continue\|refuse` | When the task's branch exists, such as from an earlier attempt: continue on it (default) or refuse, which blocks the task. |
 | `--keep-worktree` | Keep the task's clone after the hand-over or review; by default it is removed, and the branch stays in the repository. |
 | `--require-fetch` | Block a task whose remote cannot be fetched, instead of working from the repository as it is (see [Fetching before a run](#fetching-before-a-run)). `board.require_fetch: true` in the config does the same. |
-| `--no-push` | Never push a branch for the board: neither an approved one nor on request (see [Pushing to GitHub](#pushing-to-github)). `board.push: false` in the config does the same. |
+| `--push` / `--no-push` | By default a worker pushes only what a person asks for on the board, such as with Open PR. `--push` (`board.push: true`) also pushes the commit a reviewer approved, unless the branch changes CI configuration; `--no-push` (`board.push: false`) pushes nothing, not even on request (see [Pushing to GitHub](#pushing-to-github)). |
 | `--profile`, `--provider`, `--ikwid`, `-e/--env`, `--network`, `--no-overlay` | Passed to every agent run, as for `vp task create`. |
 | `--timeout 2h` | Time limit per task (`none` for no limit). |
 | `--verify` | A command that must pass in the task's clone before the task moves to Review. In review mode, a failing command sends the task back for rework. |
@@ -307,12 +307,16 @@ the task is ready for its pull request, and the board only coordinates:
 Review ──approve──▶ PR ready ──push──▶ on GitHub ──▶ Open PR
 ```
 
-- **On approval.** When a reviewer's approval completes the approvals a task
-  needs, and the project's **push approved branches** setting is on (the
-  default), the board's reply to the verdict asks that reviewer to push. It
+- **On approval, only with `--push`.** When a reviewer's approval completes
+  the approvals a task needs, and the project's **push approved branches**
+  setting is on (the default), the board's reply to the verdict asks that
+  reviewer to push. A reviewer run with `--push` (or `board.push: true`)
   pushes the exact commit it approved to the task's branch and reports the
   result; the card then shows the branch as on GitHub. If it does not report
-  within a few minutes, the request goes to the other workers.
+  within a few minutes, the request goes to the other workers, and only those
+  with `--push` take it. A reviewer without `--push`, the default, reports the
+  push as not made, so the card says that a person has to push the branch,
+  and Open PR can ask for it.
 - **On request.** **Open PR** on a PR ready card whose branch is not on GitHub
   offers **Push and open PR**. Any worker of the project, implementing or
   reviewing, picks the request up from its next heartbeat when it has the
@@ -334,6 +338,18 @@ reason to the board: non-fast-forward, authentication, network, missing
 commit, or what GitHub refused. The board token never reaches git or the
 remote.
 
+A push that no person asked for is never made when the branch changes CI
+configuration: GitHub Actions workflows and actions (`.github/workflows/`,
+`.github/actions/`), `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`,
+`azure-pipelines.yml`, `bitbucket-pipelines.yml` and the like. CI runs those
+files with the repository's secrets as soon as the branch is on GitHub, so an
+agent's change to them waits for a person. The worker compares the commit
+with the remote's branch when the push continues it, else with where the
+branch left the remote's default branch, as last fetched, and reports the
+push as not made with the files it found; Open PR then pushes the branch at a
+person's request. When git cannot tell what the push would change, the push
+waits for a person too.
+
 The worker pushes with the git credentials of the user it runs as, so set
 them up on the worker's machine before relying on it: for `https` remotes, a
 credential helper, such as the one `gh auth setup-git` configures for the
@@ -342,6 +358,11 @@ such as from a running `ssh-agent`. Check with `git push --dry-run` in the
 repository. `--no-push`, or `board.push: false` in the config, keeps a worker
 from pushing anything; its requests wait for another worker. With no worker
 online, Open PR shows the `git push` command to run yourself.
+
+VibePod 0.25 and earlier pushed approved branches by default. A worker
+whose config has no `board.push` now leaves them for a person; set
+`board.push: true`, or pass `--push`, to keep the old behavior for branches
+that do not change CI configuration.
 
 ## Safety
 

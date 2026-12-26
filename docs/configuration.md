@@ -224,7 +224,7 @@ llm:
 board:
   url: "" # Board URL, such as http://localhost:3000
   token: "" # Project-scoped board API token; never passed to agents
-  push: true # Push branches when the board asks; false is --no-push
+  push: requested # Push what a person asks for on the board; true also pushes approved branches (--push), false nothing (--no-push)
   require_fetch: false # Block a task whose remote cannot be fetched; true is --require-fetch
 
 logging:

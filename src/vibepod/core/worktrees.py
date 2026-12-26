@@ -1075,6 +1075,44 @@ def is_ancestor(repo: Path, ancestor: str, commit: str) -> bool:
     return _run(repo, "merge-base", "--is-ancestor", ancestor, commit).returncode == 0
 
 
+def pushed_paths(repo: Path, commit: str, remote: str, branch: str) -> list[str]:
+    """The paths that pushing `commit` to `branch` on `remote` changes there, as the
+    repository last fetched the remote: what the commit adds to the remote's branch when it
+    continues it, else what it changed since it left the remote's default branch, else what
+    the commits the remote has none of change. A merge counts only with the paths it
+    changes against every parent, such as a conflict resolved by hand. Raises `GitError`
+    when git cannot tell."""
+    if not _SHA.fullmatch(commit):
+        raise GitError(f"not a commit: {commit[:12]}")
+    tip = remote_branch_commit(repo, remote, branch)
+    if tip is not None and is_ancestor(repo, tip, commit):
+        output = git(repo, "diff", "--no-renames", "--name-only", "-z", tip, commit)
+    else:
+        default = remote_default_branch(repo, remote)
+        since = (
+            _run(repo, "diff", "--no-renames", "--name-only", "-z", f"{default}...{commit}")
+            if default is not None
+            else None
+        )
+        if since is not None and since.returncode == 0:
+            output = since.stdout
+        else:
+            # Unrelated to the default branch, or no default branch known.
+            output = git(
+                repo,
+                "log",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                "--format=",
+                "--cc",
+                commit,
+                "--not",
+                f"--remotes={remote}",
+            )
+    return sorted({path.strip("\n") for path in output.split("\0") if path.strip("\n")})
+
+
 @dataclass(frozen=True)
 class BranchStart:
     """Where a continued task branch is taken from: the repository's branch, or the

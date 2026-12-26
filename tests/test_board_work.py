@@ -36,6 +36,7 @@ from vibepod.core.board_worker import (
     branch_name,
     build_prompt,
     build_review_prompt,
+    ci_config_paths,
     parse_result,
     usage_limit_in,
     usage_limit_reset,
@@ -4367,7 +4368,7 @@ def test_an_approval_pushes_the_reviewed_commit_to_the_matching_remote(
         git(repo, "checkout", "--quiet", "main")
         return 0, result_block("approve", summary="Good.")
 
-    worker, messages = review(server, FakeRunner(approves), repo)
+    worker, messages = review(server, FakeRunner(approves), repo, push_approved=True)
 
     [request] = board.push_requests
     assert (request["reason"], request["status"], request["pushedSha"]) == (
@@ -4402,7 +4403,12 @@ def test_a_push_that_is_not_a_fast_forward_is_refused_and_reported(
     git(repo, "push", "--quiet", "origin", "elsewhere:refs/heads/issue-7")
     git(repo, "checkout", "--quiet", "main")
 
-    worker, _ = review(server, FakeRunner(says("approve", summary="Good.")), repo)
+    worker, _ = review(
+        server,
+        FakeRunner(says("approve", summary="Good.")),
+        repo,
+        push_approved=True,
+    )
 
     [request] = board.push_requests
     assert request["status"] == "failed"
@@ -4433,6 +4439,7 @@ def test_an_approval_push_that_cannot_be_made_is_reported_as_failed(
         FakeRunner(approves_then_disallowed),
         repo,
         allow_repo=lambda path: allowed[0],
+        push_approved=True,
     )
 
     [request] = board.push_requests
@@ -4709,6 +4716,185 @@ def test_an_approval_without_a_push_request_pushes_nothing(
     assert worker.summary.approved == ["VP-1"]
 
 
+def ci_change(board: FakeBoard, repo: Path, title: str = "Change CI") -> str:
+    """A task in Review whose branch changes a GitHub Actions workflow. Returns its commit."""
+    task = board.add_task(title)
+    branch = f"issue-{task['taskNumber'] + 6}"
+    git(repo, "checkout", "--quiet", "-b", branch)
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: push\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", f"Implement {title}")
+    git(repo, "checkout", "--quiet", "main")
+    sha = git(repo, "rev-parse", branch)
+    board.put_in_review(task["key"], branch, sha)
+    return sha
+
+
+def test_by_default_an_approval_is_left_for_a_person_to_push(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+) -> None:
+    git(repo, "remote", "add", "origin", str(github))
+    handed_over(board, repo, repositoryLocalPath=str(repo))
+
+    worker, messages = review(server, FakeRunner(says("approve", summary="Good.")), repo)
+
+    [request] = board.push_requests
+    assert (request["reason"], request["status"]) == ("approved", "failed")
+    assert request["error"] == (
+        "not pushed automatically: this worker pushes approved branches only with --push or "
+        "board.push: true; a person has to push it, such as with Open PR"
+    )
+    assert remote_branch(github, "issue-7") is None
+    assert worker.summary.approved == ["VP-1"]
+    assert worker.summary.push_left == ["issue-7"]
+    assert worker.summary.pushed == worker.summary.push_failed == []
+    assert any("Left issue-7 of VP-1 for a person to push" in m for _, m in messages)
+    # The request is done, so a person's Open PR can ask for the push, and a worker serves it.
+    asked = board.request_push("VP-1")
+    assert (asked["reason"], asked["status"]) == ("open_pr", "pending")
+    board.on_heartbeat = stop_once(lambda: board.push_request(asked["id"])["status"] != "pending")
+
+    worker, _ = work(server, FakeRunner(), None, poll_seconds=30.0)
+
+    assert board.push_request(asked["id"])["status"] == "pushed"
+    assert remote_branch(github, "issue-7") is not None
+
+
+def test_an_approval_that_changes_ci_configuration_is_never_pushed_on_its_own(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+) -> None:
+    published(repo, github)
+    ci_change(board, repo)
+
+    worker, _ = review(
+        server,
+        FakeRunner(says("approve", summary="Good.")),
+        repo,
+        push_approved=True,
+    )
+
+    [request] = board.push_requests
+    assert request["status"] == "failed"
+    assert request["error"] == (
+        "not pushed automatically: the branch changes CI configuration "
+        "(.github/workflows/ci.yml); a person has to push it, such as with Open PR"
+    )
+    assert remote_branch(github, "issue-7") is None
+    assert worker.summary.push_left == ["issue-7"]
+
+
+def test_a_push_a_person_asks_for_goes_out_even_with_ci_changes(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+) -> None:
+    published(repo, github)
+    sha = ci_change(board, repo)
+    board.card("VP-1")["column"] = "pr_ready"
+    request = board.request_push("VP-1")
+    board.on_heartbeat = stop_once(lambda: board.push_request(request["id"])["status"] != "pending")
+
+    worker, _ = work(server, FakeRunner(), repo, poll_seconds=30.0)
+
+    assert board.push_request(request["id"])["status"] == "pushed"
+    assert remote_branch(github, "issue-7") == sha
+    assert worker.summary.pushed == ["issue-7"]
+
+
+def test_an_approvals_push_that_lapsed_waits_for_a_worker_that_pushes_approved_branches(
+    board: FakeBoard,
+    server: FakeBoardServer,
+    repo: Path,
+    github: Path,
+) -> None:
+    published(repo, github)
+    sha = handed_over(board, repo, repositoryLocalPath=str(repo))
+    board.card("VP-1")["column"] = "pr_ready"
+    lapsed = board._new_push_request(board.task("VP-1"), "approved", head_sha=sha)
+    beats: list[int] = []
+
+    def counted(beat: dict[str, Any]) -> list[dict[str, Any]]:
+        beats.append(1)
+        return [{"type": "stop"}] if len(beats) > 3 else []
+
+    board.on_heartbeat = counted
+
+    work(server, FakeRunner(), None, poll_seconds=30.0)
+
+    assert board.push_request(lapsed["id"])["status"] == "pending"
+    assert board.requests("POST", f"/api/board/push-requests/{lapsed['id']}/claim") == []
+    board.on_heartbeat = stop_once(lambda: board.push_request(lapsed["id"])["status"] != "pending")
+
+    worker, _ = work(server, FakeRunner(), None, poll_seconds=30.0, push_approved=True)
+
+    assert board.push_request(lapsed["id"])["status"] == "pushed"
+    assert remote_branch(github, "issue-7") == sha
+    assert worker.summary.pushed == ["issue-7"]
+
+
+@pytest.mark.parametrize(
+    ("path", "ci"),
+    [
+        (".github/workflows/ci.yml", True),
+        (".GitHub/Workflows/Release.yaml", True),
+        (".github/actions/setup/action.yml", True),
+        (".gitlab-ci.yml", True),
+        (".circleci/config.yml", True),
+        ("ci/Jenkinsfile", True),
+        ("azure-pipelines.yml", True),
+        (".github/dependabot.yml", False),
+        ("docs/.gitlab-ci.yml", False),
+        ("src/workflows/ci.yml", False),
+    ],
+)
+def test_ci_configuration_is_told_apart(path: str, ci: bool) -> None:
+    assert ci_config_paths([path]) == ([path] if ci else [])
+
+
+def test_pushed_paths_are_what_the_push_adds(repo: Path, github: Path) -> None:
+    published(repo, github)
+    git(repo, "checkout", "--quiet", "-b", "feature")
+    (repo / "app.txt").write_text("feature\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "Feature")
+    first = git(repo, "rev-parse", "HEAD")
+    # Against where the branch left the remote's default branch.
+    assert worktrees.pushed_paths(repo, first, "origin", "feature") == ["app.txt"]
+    # main changes CI on the remote, and the branch merges main in: not the branch's change.
+    git(repo, "checkout", "--quiet", "main")
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: push\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "CI")
+    git(repo, "push", "--quiet", "origin", "main")
+    git(repo, "fetch", "--quiet", "origin")
+    git(repo, "checkout", "--quiet", "feature")
+    git(repo, "merge", "--quiet", "--no-edit", "origin/main")
+    merged = git(repo, "rev-parse", "HEAD")
+    assert worktrees.pushed_paths(repo, merged, "origin", "feature") == ["app.txt"]
+    # Once the remote has the branch, only what a push adds to it counts.
+    git(repo, "push", "--quiet", "origin", "feature")
+    git(repo, "fetch", "--quiet", "origin")
+    (repo / "more.txt").write_text("more\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "More")
+    later = git(repo, "rev-parse", "HEAD")
+    assert worktrees.pushed_paths(repo, later, "origin", "feature") == ["more.txt"]
+    git(repo, "checkout", "--quiet", "main")
+    with pytest.raises(worktrees.GitError):
+        worktrees.pushed_paths(repo, "--output=x", "origin", "feature")
+
+
 def test_the_board_token_never_reaches_git(monkeypatch) -> None:
     monkeypatch.setenv("VP_BOARD_TOKEN", TOKEN)
     monkeypatch.setenv("SOMETHING", TOKEN)
@@ -4848,19 +5034,25 @@ def test_vp_board_work_no_push_and_board_push_off_turn_pushing_off(
     monkeypatch.setattr(board_cmd, "is_dir_allowed", lambda path: True)
     command = ["board", "work", "VP", "--agent", "claude", "--repo", str(repo), "--parallel"]
 
-    def pushes(config: str, *extra: str) -> bool:
+    def pushes(config: str, *extra: str) -> tuple[bool, bool]:
         directory = tmp_path / f"config-{len(created)}"
         directory.mkdir()
         (directory / "config.yaml").write_text(config)
         monkeypatch.setenv("VP_CONFIG_DIR", str(directory))
         result = CliRunner().invoke(app, [*command, *extra])
         assert result.exit_code == 0, result.output
-        return created[-1].options.push
+        return created[-1].options.push, created[-1].options.push_approved
 
-    assert pushes("") is True
-    assert pushes("", "--no-push") is False
-    assert pushes("board:\n  push: false\n") is False
-    assert pushes("board:\n  push: true\n") is True
+    # By default only what a person asks for on the board.
+    assert pushes("") == (True, False)
+    assert pushes("board:\n  push: requested\n") == (True, False)
+    assert pushes("board:\n  push: maybe\n") == (True, False)
+    assert pushes("", "--no-push") == (False, False)
+    assert pushes("board:\n  push: false\n") == (False, False)
+    assert pushes("board:\n  push: true\n") == (True, True)
+    assert pushes("", "--push") == (True, True)
+    assert pushes("board:\n  push: true\n", "--no-push") == (False, False)
+    assert pushes("board:\n  push: false\n", "--push") == (True, True)
 
 
 # --- fetching before a run -------------------------------------------------------------
