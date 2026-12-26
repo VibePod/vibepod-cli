@@ -154,6 +154,7 @@ _KNOWN_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "cline": (".cline/data/settings/providers.json",),
     "junie": (".junie/secure_credentials.json",),
     "cursor": (".config/cursor/auth.json",),
+    "amp": (".local/share/amp/secrets.json",),
 }
 
 #: Agents that keep no credential file at all: Warp stores its login only in
@@ -245,6 +246,7 @@ _SHARED_SKILLS_AGENTS = {
     "cline",
     "cursor",
     "warp",
+    "amp",
 }
 
 
@@ -817,6 +819,54 @@ def test_cursor_ide_extensions_are_not_reported(tmp_path: Path) -> None:
         ("settings", ".cursor/cli-config.json"),
     ]
     assert plan.unclassified == []
+
+
+def test_amp_import_classifies_config_and_keeps_the_login_opt_in(tmp_path: Path) -> None:
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".config" / "amp" / "settings.json", "{}")
+    _write(home / ".config" / "amp" / "AGENTS.md", "# Notes\n")
+    _write(home / ".config" / "amp" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\n---\n")
+    _write(home / ".config" / "amp" / "plugins" / "notify.ts", "export default {}\n")
+    _write(home / ".local" / "share" / "amp" / "history.jsonl", "{}\n")
+    _write(home / ".local" / "share" / "amp" / "secrets.json", "{}")
+
+    plan = plan_import("amp", home, dest, DEFAULT_CATEGORIES)
+
+    # HOME is the mount, so every file keeps its home-relative path.
+    assert sorted((f.category, f.dest.relative_to(dest).as_posix()) for f in plan.files) == [
+        ("hooks", ".config/amp/plugins/notify.ts"),
+        ("memory", ".config/amp/AGENTS.md"),
+        ("settings", ".config/amp/settings.json"),
+        ("skills", ".config/amp/skills/deploy/SKILL.md"),
+    ]
+    assert any("--with-sessions" in s.reason for s in plan.skipped)
+    assert any("--with-credentials" in s.reason for s in plan.skipped)
+    assert plan.unclassified == []
+
+    plan = plan_import("amp", home, dest, DEFAULT_CATEGORIES | {"credentials", "sessions"})
+
+    assert {
+        (f.category, f.dest.relative_to(dest).as_posix())
+        for f in plan.files
+        if f.category in {"credentials", "sessions"}
+    } == {
+        ("credentials", ".local/share/amp/secrets.json"),
+        ("sessions", ".local/share/amp/history.jsonl"),
+    }
+
+
+def test_amp_import_ignores_the_cache_and_reports_unlisted_files(tmp_path: Path) -> None:
+    """Logs and downloaded tools in ~/.cache/amp are not configuration."""
+    home, dest = tmp_path / "home", tmp_path / "dest"
+    _write(home / ".cache" / "amp" / "logs" / "cli.log", "log\n")
+    _write(home / ".config" / "amp" / "tools" / "lint.sh", "#!/bin/sh\n")
+
+    plan = plan_import("amp", home, dest, DEFAULT_CATEGORIES)
+
+    assert plan.files == []
+    assert [p.relative_to(home).as_posix() for p in plan.unclassified] == [
+        ".config/amp/tools/lint.sh",
+    ]
 
 
 def test_junie_home_relocates_the_junie_directory(tmp_path: Path) -> None:

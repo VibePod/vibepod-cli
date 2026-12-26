@@ -311,6 +311,27 @@ IMPORT_SPECS: dict[str, tuple[ImportEntry, ...]] = {
         ImportEntry(".warp/custom_model_routers", ".warp/custom_model_routers", "models"),
         SHARED_SKILLS,
     ),
+    # Amp keeps settings, skills and plugins in ~/.config/amp and the login in
+    # ~/.local/share/amp/secrets.json, on macOS as well. Threads live on the
+    # Amp server, so there is nothing to copy for them.
+    "amp": (
+        ImportEntry(".config/amp/settings.json", ".config/amp/settings.json", "settings"),
+        ImportEntry(".config/amp/settings.jsonc", ".config/amp/settings.jsonc", "settings"),
+        ImportEntry(".config/amp/AGENTS.md", ".config/amp/AGENTS.md", "memory"),
+        ImportEntry(".config/amp/skills", ".config/amp/skills", "skills"),
+        ImportEntry(".config/amp/plugins", ".config/amp/plugins", "hooks"),
+        SHARED_SKILLS,
+        ImportEntry(".local/share/amp/history.jsonl", ".local/share/amp/history.jsonl", "sessions"),
+        ImportEntry(
+            ".local/share/amp/secrets.json",
+            ".local/share/amp/secrets.json",
+            "credentials",
+            note=(
+                "Holds the Amp login and saved API keys, unless the CLI was switched "
+                "to the system keychain; then log in inside the pod."
+            ),
+        ),
+    ),
 }
 
 
@@ -365,6 +386,10 @@ AGENT_ROOTS: dict[str, tuple[AgentRoot, ...]] = {
     "warp": (
         AgentRoot(".config/warp-terminal/cli", ".config/warp-terminal/cli"),
         AgentRoot(".warp/custom_model_routers", ".warp/custom_model_routers"),
+    ),
+    "amp": (
+        AgentRoot(".config/amp", ".config/amp"),
+        AgentRoot(".local/share/amp", ".local/share/amp"),
     ),
 }
 

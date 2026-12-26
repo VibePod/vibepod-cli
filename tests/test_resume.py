@@ -123,6 +123,35 @@ def test_warp_hint_ignores_binary_inside_paths() -> None:
     assert build_resume_hint("warp", "vp run warp -- --resume abc\n") is None
 
 
+AMP_THREAD = "T-0f2c9a4e-1b3d-4c5e-8f7a-9b0c1d2e3f4a"
+
+
+def test_detects_amp_exit_thread_hint() -> None:
+    output = f"\x1b[2mArchived\x1b[0m\r\n\x1b[2m\namp threads continue {AMP_THREAD}\x1b[0m\r\n"
+    assert build_resume_hint("amp", output) == f"vp run amp -- threads continue {AMP_THREAD}"
+
+
+def test_detects_amp_quoted_thread_hint() -> None:
+    output = (
+        "This thread is already open and active in another Amp. Send the message "
+        "from that Amp, or quit it and retry. To watch the thread from here, run "
+        f"'amp threads continue {AMP_THREAD}'.\n"
+    )
+    assert build_resume_hint("amp", output) == f"vp run amp -- threads continue {AMP_THREAD}"
+
+
+def test_amp_hint_requires_a_thread_id() -> None:
+    advice = (
+        "No previously used thread found in this checkout.\n"
+        "Run amp threads continue to pick a thread, provide a thread URL or ID, "
+        "or start a new thread.\n"
+    )
+    assert build_resume_hint("amp", advice) is None
+    assert build_resume_hint("amp", f"amp threads continue {AMP_THREAD}x\n") is None
+    assert build_resume_hint("amp", f"/usr/local/bin/amp threads continue {AMP_THREAD}\n") is None
+    assert build_resume_hint("amp", f"vp run amp -- threads continue {AMP_THREAD}\n") is None
+
+
 def test_detects_freebuff_continue_hint() -> None:
     output = "freebuff --continue conv-42\n"
     assert build_resume_hint("freebuff", output) == "vp run freebuff -- --continue conv-42"

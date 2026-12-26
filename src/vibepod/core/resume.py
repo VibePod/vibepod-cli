@@ -148,6 +148,19 @@ _HINT_PATTERNS: dict[str, tuple[tuple[re.Pattern[str], Callable[[re.Match[str]],
             _with_id("--resume"),
         ),
     ),
+    # Amp prints "amp threads continue <thread id>" when a session ends, and
+    # "run 'amp threads continue <thread id>'" in notices about a thread that
+    # is open elsewhere. Thread IDs are "T-" plus a UUID; requiring one skips
+    # the "Run amp threads continue to pick a thread" advice.
+    "amp": (
+        (
+            re.compile(
+                rf"{_BOUNDARY}amp[ \t]+threads[ \t]+continue[ \t]+"
+                r"(T-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![\w-])",
+            ),
+            _with_id("threads continue"),
+        ),
+    ),
     # Hermes prints both forms on exit (hermes_cli/cli.py):
     #   hermes --resume <session_id>
     #   hermes -c "<session title>"

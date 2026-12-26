@@ -134,6 +134,7 @@ def test_headless_prefix_set_for_supported_agents() -> None:
     assert AGENT_SPECS["cline"].headless_prefix == ["--act"]
     assert AGENT_SPECS["junie"].headless_prefix == ["--task"]
     assert AGENT_SPECS["cursor"].headless_prefix == ["--trust", "-p"]
+    assert AGENT_SPECS["amp"].headless_prefix == ["-x"]
 
 
 def test_headless_prefix_none_for_unsupported_agents() -> None:
@@ -607,6 +608,41 @@ def test_task_create_cursor_trusts_workspace_and_keeps_prompt_intact(
     ]
     assert stub.run_kwargs["env"]["HOME"] == "/config"
     assert stub.run_kwargs["env"]["NODE_USE_ENV_PROXY"] == "1"
+
+
+@pytest.mark.parametrize("ikwid", [False, True])
+def test_task_create_amp_passes_prompt_as_execute_value(
+    monkeypatch,
+    tmp_path,
+    tmp_task_store,
+    ikwid,
+) -> None:
+    """The prompt is the value of `-x`; passthrough flags follow it.
+
+    Only --ikwid adds --dangerously-allow-all; without it execute mode fails
+    on the first tool call that needs an approval.
+    """
+    stub = _CapturingDockerManager()
+    monkeypatch.setattr(task_cmd, "get_config", _make_config)
+    monkeypatch.setattr(task_cmd, "DockerManager", lambda: stub)
+
+    task_cmd.task_create(
+        agent="amp",
+        prompt="fix the tests",
+        workspace=tmp_path,
+        ikwid=ikwid,
+        passthrough_args=["--stream-json"],
+    )
+
+    assert stub.run_kwargs["command"] == [
+        "amp",
+        *(["--dangerously-allow-all"] if ikwid else []),
+        "-x",
+        "fix the tests",
+        "--stream-json",
+    ]
+    assert stub.run_kwargs["env"]["HOME"] == "/config"
+    assert stub.run_kwargs["env"]["AMP_SKIP_UPDATE_CHECK"] == "1"
 
 
 def test_task_create_ikwid_appends_ikwid_args_before_headless_prefix(
