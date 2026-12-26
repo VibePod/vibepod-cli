@@ -17,7 +17,7 @@ import typer
 from docker.utils.ports import build_port_bindings
 
 from vibepod.core import overlay
-from vibepod.core.config import load_project_config
+from vibepod.core.config import _load_yaml, get_global_config_path, load_project_config
 from vibepod.core.docker import (
     PROXY_POLICY_SCHEMA,
     DockerClientError,
@@ -613,11 +613,47 @@ def _ensure_strict_network(manager: Any, internal: str) -> tuple[bool, bool]:
     return bool(isolated), can_isolate
 
 
+STRICT_GAPS_ENV = "VP_PROXY_ACCEPT_STRICT_GAPS"
+
+
+def strict_gaps_accepted() -> bool:
+    """True when the user accepts strict mode on an engine that cannot fully enforce it.
+
+    Read from the environment or the global config, never from the project config, which an
+    agent can write.
+    """
+    raw = os.environ.get(STRICT_GAPS_ENV)
+    if raw is not None:
+        return raw.strip().lower() == "true"
+    proxy = _load_yaml(get_global_config_path()).get("proxy")
+    return isinstance(proxy, dict) and proxy.get("accept_strict_gaps") is True
+
+
+def _cannot_isolate(version: str | None) -> str:
+    return (
+        "Isolating an internal network from the host needs Docker Engine 28.0 or newer "
+        f"(found {version or 'an unknown version'}): services listening on the Docker "
+        "host stay reachable from strict containers."
+    )
+
+
+def _refuse_strict_gaps(gaps: list[str]) -> None:
+    if gaps and not strict_gaps_accepted():
+        raise ValueError(
+            "Strict network mode cannot keep its promise here. "
+            + " ".join(gaps)
+            + f" To launch anyway, set {STRICT_GAPS_ENV}=true, or `proxy.accept_strict_gaps: "
+            "true` in the global config.",
+        )
+
+
 def prepare_strict_network(manager: Any, network_name: str, *, extra_network: str | None) -> str:
     """Create the internal network for a strict launch and return its name.
 
     An extra network is only accepted when it is internal too; a routed one
-    would give the container a way around the proxy.
+    would give the container a way around the proxy. An engine that leaves a gap in
+    the confinement refuses the launch, unless the user accepts it (see
+    ``strict_gaps_accepted``).
     """
     internal = strict_network_name(network_name)
     # Checked first, so a refused launch creates nothing.
@@ -631,36 +667,46 @@ def prepare_strict_network(manager: Any, network_name: str, *, extra_network: st
             "internal network, so it would give the container a way around the proxy. "
             "Use a network created with `docker network create --internal`.",
         )
-    isolated, can_isolate = _ensure_strict_network(manager, internal)
     if manager.is_podman():
+        _ensure_strict_network(manager, internal)
+        warning(
+            "Strict network mode is not verified on Podman: direct connections are blocked, but "
+            "DNS lookups and services on this host may still be reachable from the container.",
+        )
         return internal
     version = manager.engine_version()
     forwards_dns = engine_forwards_internal_dns(version)
+    gaps: list[str] = []
+    if forwards_dns:
+        gaps.append(
+            f"Docker Engine {version} may forward DNS lookups from internal networks "
+            "(CVE-2024-29018, fixed in 23.0.11, 25.0.5 and 26.0.0), so lookups can leak data; "
+            "upgrade Docker.",
+        )
+    if forwards_dns is not None and not engine_isolates_internal_gateway(version):
+        gaps.append(_cannot_isolate(version))
+    # Before the network exists: one made by this engine would stay without isolation after an
+    # upgrade, and be refused again then.
+    _refuse_strict_gaps(gaps)
+    isolated, can_isolate = _ensure_strict_network(manager, internal)
     if forwards_dns is None:
         warning(
             "Could not read the Docker Engine version, so it is unknown whether DNS lookups "
             "from internal networks are forwarded (CVE-2024-29018, fixed in 23.0.11, 25.0.5 "
             "and 26.0.0). Strict network mode still blocks direct connections.",
         )
-    elif forwards_dns:
-        warning(
-            f"Docker Engine {version} may forward DNS lookups from internal networks "
-            "(CVE-2024-29018, fixed in 23.0.11, 25.0.5 and 26.0.0). Strict network mode "
-            "still blocks direct connections, but lookups can leak data; upgrade Docker.",
-        )
     if not isolated and can_isolate:
-        warning(
+        gaps.append(
             f"Network {internal} has no gateway isolation, so services listening on the "
             "Docker host stay reachable from strict containers. If it predates Docker "
-            f"Engine 28.0, remove it once no container uses it (`docker network rm {internal}`) "
-            "and VibePod recreates it isolated.",
+            "Engine 28.0, stop what uses it, the proxy included (`vp stop --all`), and remove "
+            f"it (`docker network rm {internal}`); VibePod recreates it isolated.",
         )
-    elif not isolated:
-        warning(
-            "Isolating an internal network from the host needs Docker Engine 28.0 or newer "
-            f"(found {version or 'an unknown version'}): services listening on the Docker "
-            "host stay reachable from strict containers.",
-        )
+    elif not isolated and forwards_dns is None:
+        gaps.append(_cannot_isolate(version))
+    _refuse_strict_gaps(gaps)
+    for gap in gaps:
+        warning(gap)
     if extra_network and extra_network != internal:
         _warn_unless_gateway_isolated(manager, extra_network)
     return internal
