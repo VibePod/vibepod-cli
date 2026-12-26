@@ -42,7 +42,8 @@ def test_herdr_doctor_vm_backed_engine_skips_injected_file_failures(
     # even though no hook files or settings registration exist yet.
     doctor_cmd.herdr_doctor(agent="claude")
 
-    out = capsys.readouterr().out
+    # Rich wraps long paths (macOS temp dirs), so compare with the lines joined
+    out = " ".join(capsys.readouterr().out.split())
     assert "run `vp run claude` inside a pane to inject" not in out
     assert "absent (expected: engine can't mount the herdr socket" in out
 
@@ -148,7 +149,8 @@ def test_herdr_doctor_without_opt_in_expects_no_injected_hooks(
 
     doctor_cmd.herdr_doctor(agent="claude")
 
-    out = capsys.readouterr().out
+    # Rich wraps long paths (macOS temp dirs), so compare with the lines joined
+    out = " ".join(capsys.readouterr().out.split())
     assert "inside a pane to inject" not in out
     assert "absent (expected: container wiring is off" in out
     assert "not registered (container wiring is off)" in out
