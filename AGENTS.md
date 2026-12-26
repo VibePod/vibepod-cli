@@ -66,6 +66,16 @@ The CLI is interactive only (no one-shot mode, no ACP), so the spec has neither
 `headless_prefix` nor `acp_command`. `vp import warp` must never list
 `~/.local/share/keyrings`: on the host that is the user's whole login keyring.
 
+Aider's image contract is `HOME=/config`, with state in `~/.aider` and its
+config and model files directly in the home directory (`vp import aider` lists
+each as its own root and never takes the generic `~/.env`). Chat and input
+history are written to the project's git root, not the mount. Tasks always pass
+`--yes-always --message`, since one-shot runs cannot answer confirmations;
+`--yes-always` never runs suggested shell commands. The spec and the image both
+set `AIDER_CHECK_UPDATE=false` and `AIDER_ANALYTICS=false`, and the image sets a
+system-level git identity so Aider's auto-commits never write a placeholder
+identity into the workspace repository's `.git/config`.
+
 ## Interactive attach
 
 Windows attach is a separate code path that Linux CI only reaches through
